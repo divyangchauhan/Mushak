@@ -71,6 +71,14 @@ pub(super) fn control_id(key: &str) -> Option<u16> {
     .filter(|cid| !matches!(cid, 0 | 0x0050..=0x0056))
 }
 
+pub(super) fn wheel_summary(device: &crate::hidpp::device::DeviceStatus, click: String) -> String {
+    if super::scroll::available(device) {
+        format!("Scrolling · {click}")
+    } else {
+        click
+    }
+}
+
 fn row_icon(slot: &str) -> &'static GraphicAsset {
     match slot {
         "back" => &icons::BTN_BACK,
@@ -116,8 +124,8 @@ pub(super) fn profile_heading(ui: &mut Ui2, app: &mut App, title: &str, subtitle
             ui.text(title, |t| {
                 t.font(&fonts::DISPLAY_BOLD).font_size(30).color(pal.text)
             });
-            if screen_width() >= 840.0 {
-                ui.element().width(grow!()).height(fixed!(1.0)).empty();
+            if screen_width() >= 840.0 || app.section == super::Section::Buttons {
+                ui.element().width(grow!(0.0)).height(fixed!(1.0)).empty();
             }
             // Profile picker.
             let names = app.profile_names();
@@ -133,7 +141,13 @@ pub(super) fn profile_heading(ui: &mut Ui2, app: &mut App, title: &str, subtitle
                     let hovered = ui.pointer_over("profile_btn");
                     ui.element()
                         .id("profile_btn")
-                        .width(fixed!(212.0))
+                        .width(fixed!(if app.section == super::Section::Buttons
+                            && screen_width() < 840.0
+                        {
+                            184.0
+                        } else {
+                            212.0
+                        }))
                         .height(fixed!(38.0))
                         .corner_radius(10.0)
                         .background_color(pal.surface)
@@ -151,9 +165,14 @@ pub(super) fn profile_heading(ui: &mut Ui2, app: &mut App, title: &str, subtitle
                             if ui.just_pressed() {
                                 toggle_menu = true;
                             }
-                            ui.text("Edit profile", |t| {
-                                t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
-                            });
+                            ui.text(
+                                if app.section == super::Section::Buttons {
+                                    "Profile"
+                                } else {
+                                    "Edit profile"
+                                },
+                                |t| t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted),
+                            );
                             ui.element().width(grow!()).height(fit!()).children(|ui| {
                                 ui.text(&current, |t| {
                                     t.font(&fonts::SANS_SEMIBOLD)
@@ -190,39 +209,6 @@ pub(super) fn profile_heading(ui: &mut Ui2, app: &mut App, title: &str, subtitle
         .height(fit!())
         .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(8))
         .children(|ui| {
-            ui.element()
-                .id("profile_caption")
-                .width(if offer_diagram { grow!(0.0) } else { fit!() })
-                .height(fit!())
-                .children(|ui| {
-                    // The caption sets the row height even when an offline hint wraps.
-                    ui.text(subtitle, |t| {
-                        t.font(&fonts::SANS)
-                            .font_size(14)
-                            .color(if notice.is_some() {
-                                super::theme::TRANSPARENT
-                            } else {
-                                pal.muted
-                            })
-                    });
-                    if let Some(message) = notice {
-                        ui.element()
-                            .width(fit!())
-                            .height(fit!())
-                            .floating(|f| {
-                                f.attach_id("profile_caption")
-                                    .anchor((Left, CenterY), (Left, CenterY))
-                                    .passthrough()
-                            })
-                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(6))
-                            .children(|ui| {
-                                widgets::icon(ui, &icons::CHECK, 14.0, pal.good);
-                                ui.text(message, |t| {
-                                    t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
-                                });
-                            });
-                    }
-                });
             if offer_diagram {
                 let label = if app.compact_diagram {
                     "Button list"
@@ -247,6 +233,51 @@ pub(super) fn profile_heading(ui: &mut Ui2, app: &mut App, title: &str, subtitle
                         }
                     });
             }
+            ui.element()
+                .id("profile_caption")
+                .width(if offer_diagram { grow!(0.0) } else { fit!() })
+                .height(fit!())
+                .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(6))
+                .children(|ui| {
+                    // The caption sets the row height even when an offline hint wraps.
+                    let offline =
+                        app.section == super::Section::Buttons && !app.device_view.device.connected;
+                    if offline && notice.is_none() {
+                        widgets::icon(ui, &icons::ASLEEP, 14.0, pal.muted);
+                    }
+                    ui.text(subtitle, |t| {
+                        t.font(if offline {
+                            &fonts::SANS_MEDIUM
+                        } else {
+                            &fonts::SANS
+                        })
+                        .font_size(14)
+                        .color(if notice.is_some() {
+                            super::theme::TRANSPARENT
+                        } else if offline {
+                            pal.text
+                        } else {
+                            pal.muted
+                        })
+                    });
+                    if let Some(message) = notice {
+                        ui.element()
+                            .width(fit!())
+                            .height(fit!())
+                            .floating(|f| {
+                                f.attach_id("profile_caption")
+                                    .anchor((Left, CenterY), (Left, CenterY))
+                                    .passthrough()
+                            })
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(6))
+                            .children(|ui| {
+                                widgets::icon(ui, &icons::CHECK, 14.0, pal.good);
+                                ui.text(message, |t| {
+                                    t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
+                                });
+                            });
+                    }
+                });
         });
 
     if toggle_menu {
@@ -262,11 +293,15 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
     let pal = app.pal;
     let mut open_picker = None;
     let subtitle = if app.mouse_awake() {
-        "Choose a button to change its assignment."
+        if screen_width() < 840.0 && !app.compact_diagram {
+            "Choose a control to edit."
+        } else {
+            "Select a control on the mouse or in the list."
+        }
     } else {
-        "Choose an assignment to edit. Offline changes apply when your mouse connects."
+        "Offline edits apply when your mouse reconnects."
     };
-    profile_heading(ui, app, "Buttons", subtitle);
+    profile_heading(ui, app, "Mouse controls", subtitle);
     ui.element()
         .width(grow!())
         .height(fixed!(if screen_width() < 840.0 { 12.0 } else { 22.0 }))
@@ -291,7 +326,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
     let mut rows = Vec::new();
     for button in buttons {
         let slot = button.slot;
-        let name = app
+        let mut name = app
             .prefs
             .button_names
             .get(&format!("{}/{}", device.display_name(), slot))
@@ -300,7 +335,22 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         let id = ("btn_chip", slot_index(&slot)).into();
         let glyph = row_icon(&slot);
         let target = PickerTarget::Button(slot.clone());
-        let action = actions::assignment(app, &target);
+        let mut action = actions::assignment(app, &target);
+        if slot == "middle" && (target.opens_scroll(device) || !device.connected) {
+            name = "Scroll wheel".into();
+            let binding = if action.label.is_empty() {
+                action.keys.join(" + ")
+            } else {
+                action.label
+            };
+            action.label = if matches!(action.kind, actions::Kind::PassThrough) {
+                "Standard middle click".into()
+            } else {
+                format!("Middle click: {binding}")
+            };
+            action.label = wheel_summary(device, action.label);
+            action.keys.clear();
+        }
         rows.push(MappingRow {
             number: super::mouse_view::target_number(device, &target),
             target,
@@ -310,6 +360,24 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
             action,
             note: None,
         });
+    }
+    let middle = PickerTarget::Button("middle".into());
+    if middle.opens_scroll(device) && !middle.available(device) {
+        rows.insert(
+            0,
+            MappingRow {
+                number: super::mouse_view::target_number(device, &middle),
+                target: middle,
+                id: ("btn_chip", slot_index("middle")).into(),
+                glyph: &icons::NAV_SCROLL,
+                name: "Scroll wheel".into(),
+                action: actions::Display {
+                    label: "Scrolling settings".into(),
+                    ..actions::display(&crate::config::Action::PassThrough)
+                },
+                note: None,
+            },
+        );
     }
     let target = PickerTarget::Gesture("tap".into());
     if target.available(device) {
@@ -347,7 +415,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         ui.element().width(grow!()).height(fit!()).children(|ui| {
             super::mouse_view::gesture_footer(ui, app, hint, "Configure gestures");
         });
-    } else if app.mouse_awake() {
+    } else if app.mouse_awake() && !super::scroll::available(&app.device_view.device) {
         ui.element().width(grow!()).height(fixed!(16.0)).empty();
         ui.text("Windows handles left click and scrolling.", |t| {
             t.font(&fonts::SANS)
@@ -442,18 +510,7 @@ fn mapping_row(ui: &mut Ui2, pal: &super::theme::Palette, row: &MappingRow) -> b
                             }
                         });
                 });
-            ui.element()
-                .width(fixed!(52.0))
-                .height(fixed!(28.0))
-                .corner_radius(6.0)
-                .border(|b| b.all(1).color(pal.line_strong))
-                .layout(|l| l.direction(LeftToRight).align(CenterX, CenterY).gap(4))
-                .children(|ui| {
-                    widgets::icon(ui, &icons::CAT_EDIT, 14.0, pal.muted);
-                    ui.text("Edit", |t| {
-                        t.font(&fonts::SANS_MEDIUM).font_size(12).color(pal.text)
-                    });
-                });
+            widgets::icon(ui, &icons::CHEVRON_RIGHT, 15.0, pal.muted);
         });
     clicked
 }
@@ -462,10 +519,16 @@ fn mapping_row(ui: &mut Ui2, pal: &super::theme::Palette, row: &MappingRow) -> b
 fn profile_menu(ui: &mut Ui2, app: &App, names: &[String], pick: &mut Option<usize>) {
     let pal = app.pal;
     let selected = app.selected_profile;
-    let wide = screen_width() >= 840.0;
+    let compact_other_screen = screen_width() < 840.0 && app.section != super::Section::Buttons;
     ui.element()
         .id("profile_menu")
-        .width(fixed!(212.0))
+        .width(fixed!(
+            if app.section == super::Section::Buttons && screen_width() < 840.0 {
+                184.0
+            } else {
+                212.0
+            }
+        ))
         .height(fit!(0.0, (screen_height() - 170.0).clamp(52.0, 298.0)))
         .overflow(|o| {
             o.scroll_y()
@@ -474,7 +537,7 @@ fn profile_menu(ui: &mut Ui2, app: &App, names: &[String], pick: &mut Option<usi
         .floating(|f| {
             f.attach_id("profile_btn")
                 .anchor((Right, Top), (Right, Top))
-                .offset((0.0, if wide { 41.0 } else { 65.0 }))
+                .offset((0.0, if compact_other_screen { 65.0 } else { 41.0 }))
                 .z_index(50)
         })
         .corner_radius(11.0)

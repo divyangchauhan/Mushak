@@ -49,6 +49,17 @@ impl PickerTarget {
     }
 }
 
+fn wheel_changed(app: &App, current: &Action) -> bool {
+    app.wheel_draft.as_ref().is_some_and(|w| {
+        w != &app.draft.device
+            || if app.shortcut_editor {
+                pending_shortcut(app, current).is_some()
+            } else {
+                app.pending_action.is_some()
+            }
+    })
+}
+
 /// Draw the palette. Called last so it floats over the sections.
 pub fn overlay(ui: &mut Ui2, app: &mut App) {
     let Some(target) = app.picker.clone() else {
@@ -57,6 +68,12 @@ pub fn overlay(ui: &mut Ui2, app: &mut App) {
     let pal = app.pal;
     let return_focus = app.picker_anchor;
     let current = app.action_for(&target);
+    if !wheel_changed(app, &current) {
+        if let Some((next, anchor)) = app.wheel_switch.take() {
+            app.open_button_popover(next, anchor);
+            return;
+        }
+    }
     let mut chosen: Option<Action> = None;
     let mut close = false;
     let anchored = app
@@ -111,8 +128,17 @@ pub fn overlay(ui: &mut Ui2, app: &mut App) {
             // A press on any descendant also marks its ancestors pressed, so the
             // backdrop sees every click inside the panel too. Only a press that
             // misses the panel is a dismissal.
-            if ui.just_pressed() && !ui.pointer_over("picker_panel") {
+            if ui.just_pressed()
+                && !ui.pointer_over("picker_panel")
+                && !wheel_changed(app, &current)
+            {
                 close = true;
+            }
+            if anchored.is_some() && app.wheel_draft.is_some() {
+                if let Some(next) = super::mouse_view::wheel_marker_input(ui, app) {
+                    app.wheel_switch = Some(next);
+                    close = false;
+                }
             }
             ui.element()
                 .id("picker_panel")
@@ -135,6 +161,23 @@ pub fn overlay(ui: &mut Ui2, app: &mut App) {
                         }
                         return;
                     }
+                    if app.scrolling_tab {
+                        super::scroll::form(ui, app);
+                        let action = if app.shortcut_editor {
+                            pending_shortcut(app, &current)
+                        } else {
+                            app.pending_action.clone()
+                        };
+                        let state = if action.is_some() {
+                            SaveState::Ready
+                        } else {
+                            SaveState::Empty
+                        };
+                        if assignment_footer(ui, app, EditorTab::Scrolling, state, &mut close) {
+                            chosen = Some(action.unwrap_or_else(|| current.clone()));
+                        }
+                        return;
+                    }
                     if app.shortcut_editor {
                         shortcut_editor(ui, app, &target, &current, &mut chosen, &mut close);
                         return;
@@ -146,9 +189,7 @@ pub fn overlay(ui: &mut Ui2, app: &mut App) {
                     }
                     let query = app.picker_query.to_lowercase();
                     let browse = has_mouse_actions && query.is_empty();
-                    if browse {
-                        wheel_action_tabs(ui, app);
-                    }
+
                     let mut selection = None;
                     if browse && !app.wheel_presets {
                         ui.element()
@@ -196,7 +237,11 @@ pub fn overlay(ui: &mut Ui2, app: &mut App) {
                         SaveState::Empty
                     };
                     if assignment_footer(ui, app, EditorTab::Actions, state, &mut close) {
-                        chosen = app.pending_action.clone();
+                        chosen = Some(
+                            app.pending_action
+                                .clone()
+                                .unwrap_or_else(|| current.clone()),
+                        );
                     }
                 });
         });
@@ -217,11 +262,15 @@ pub fn overlay(ui: &mut Ui2, app: &mut App) {
                 display.label
             };
             app.saved_notice = Some((
-                format!(
-                    "{} saved for {}",
-                    assignment,
-                    target.label(&app.device_view.device)
-                ),
+                if app.wheel_draft.is_some() {
+                    "Scroll wheel settings saved".to_owned()
+                } else {
+                    format!(
+                        "{} saved for {}",
+                        assignment,
+                        target.label(&app.device_view.device)
+                    )
+                },
                 app.section,
                 app.selected_profile,
                 std::time::Instant::now(),
@@ -411,6 +460,269 @@ fn draft_replacement_hint(app: &App, current: &Action) -> Option<String> {
     })
 }
 
+fn wheel_header(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) {
+    let pal = app.pal;
+    ui.element()
+        .width(grow!())
+        .height(fit!())
+        .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(8))
+        .children(|ui| {
+            widgets::icon(ui, &icons::NAV_SCROLL, 19.0, pal.accent);
+            ui.element().width(grow!()).height(fit!()).children(|ui| {
+                ui.text("Scroll wheel", |t| {
+                    t.font(&fonts::SANS_BOLD).font_size(19).color(pal.text)
+                });
+            });
+            ui.element()
+                .id("picker_close")
+                .width(fixed!(28.0))
+                .height(fixed!(28.0))
+                .corner_radius(8.0)
+                .background_color(pal.s2)
+                .accessibility(|a| a.button("Close wheel editor"))
+                .layout(|l| l.align(CenterX, CenterY))
+                .children(|ui| {
+                    if ui.just_pressed() {
+                        *close = true
+                    }
+                    widgets::icon(ui, &icons::CLOSE, 12.0, pal.muted);
+                });
+        });
+    if app.failed_assignment.is_some() {
+        return;
+    }
+    if target.available(&app.device_view.device) {
+        ui.element()
+            .width(grow!())
+            .height(fit!())
+            .layout(|l| l.direction(LeftToRight).gap(4))
+            .children(|ui| {
+                for (scroll, id, label) in [
+                    (true, "scrolling_tab", "Scrolling"),
+                    (false, "middle_click_tab", "Middle click"),
+                ] {
+                    if super::scroll::choice(
+                        ui,
+                        &pal,
+                        id.into(),
+                        label,
+                        app.scrolling_tab == scroll,
+                    ) && app.scrolling_tab != scroll
+                    {
+                        app.scrolling_tab = scroll;
+                        app.capturing_key = false;
+                        app.picker_fresh = true;
+                        ui.clear_focus();
+                    }
+                }
+            });
+    }
+    let scope = if app.scrolling_tab {
+        "Applies to all profiles".to_owned()
+    } else {
+        format!(
+            "Middle click for {}",
+            app.profile_at(app.selected_profile)
+                .map_or("Default", |p| p.name.as_str())
+        )
+    };
+    ui.text(&scope, |t| {
+        t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
+    });
+}
+
+fn assignment_heading(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) {
+    let pal = app.pal;
+    ui.element()
+        .width(grow!())
+        .height(fit!())
+        .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(8))
+        .children(|ui| {
+            ui.element()
+                .width(grow!())
+                .height(fit!())
+                .layout(|l| l.direction(TopToBottom).gap(3))
+                .children(|ui| {
+                    let label = if app.picker_anchor.is_some()
+                        && matches!(target, PickerTarget::Gesture(_))
+                    {
+                        if app.picker_anchor == Some("mouse_haptic") {
+                            "Haptic Sense Panel tap"
+                        } else {
+                            "Gesture button tap"
+                        }
+                    } else {
+                        app.picker_row_label
+                            .as_deref()
+                            .unwrap_or_else(|| target.label(&app.device_view.device))
+                    };
+                    let alias_key = match target {
+                        PickerTarget::Button(slot) => {
+                            format!("{}/{}", app.device_view.device.display_name(), slot)
+                        }
+                        _ => String::new(),
+                    };
+                    let label = app
+                        .prefs
+                        .button_names
+                        .get(&alias_key)
+                        .map(String::as_str)
+                        .unwrap_or(label);
+                    let number = app.picker_anchor.and_then(|id| {
+                        super::mouse_view::control_number(&app.device_view.device, id)
+                    });
+                    let number = number.or_else(|| {
+                        if app.section == super::Section::Buttons {
+                            super::mouse_view::target_number(&app.device_view.device, target)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(n) = number {
+                        ui.element()
+                            .width(grow!())
+                            .height(fit!())
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(9))
+                            .children(|ui| {
+                                ui.element()
+                                    .width(fixed!(23.0))
+                                    .height(fixed!(23.0))
+                                    .corner_radius(12.0)
+                                    .background_color(pal.accent)
+                                    .layout(|l| l.align(CenterX, CenterY))
+                                    .children(|ui| {
+                                        ui.text(&n.to_string(), |t| {
+                                            t.font(&fonts::MONO_BOLD)
+                                                .font_size(14)
+                                                .color(pal.accent_ink)
+                                        });
+                                    });
+                                ui.text(label, |t| {
+                                    t.font(&fonts::SANS_SEMIBOLD).font_size(19).color(pal.text)
+                                });
+                            });
+                    } else {
+                        ui.text(label, |t| {
+                            t.font(&fonts::SANS_SEMIBOLD).font_size(19).color(pal.text)
+                        });
+                    }
+                    let profile = if app.picker_anchor == Some("mouse_haptic") {
+                        if matches!(target, PickerTarget::Gesture(_)) {
+                            "Tap the thumb panel"
+                        } else {
+                            "Press the thumb panel"
+                        }
+                    } else {
+                        app.profile_at(app.selected_profile)
+                            .map(|p| p.name.as_str())
+                            .unwrap_or("Default")
+                    };
+                    let control_id = match target {
+                        PickerTarget::Button(slot) if app.picker_anchor.is_none() => {
+                            slot.strip_prefix("control_")
+                        }
+                        _ => None,
+                    };
+                    let pending = app.pending_action.as_ref().filter(|_| !app.shortcut_editor);
+                    let subtitle = if let Some(action) = pending {
+                        let display = actions::display_for(app, target, action);
+                        let name = if display.label.is_empty() {
+                            display.keys.join(" + ")
+                        } else {
+                            display.label
+                        };
+                        format!("{profile}  /  Unsaved: {name}")
+                    } else if let Some(id) = control_id {
+                        format!("{profile}  /  Control 0x{}", id.to_uppercase())
+                    } else if app.shortcut_editor {
+                        profile.to_owned()
+                    } else {
+                        let display = actions::assignment(app, target);
+                        let assigned = if display.label.is_empty() {
+                            display.keys.join(" + ")
+                        } else {
+                            display.label
+                        };
+                        format!("{profile}  /  Assigned: {assigned}")
+                    };
+                    let subtitle = if app.device_view.paused {
+                        format!("{subtitle}  /  Remapping paused")
+                    } else {
+                        subtitle
+                    };
+                    ui.text(&subtitle, |t| {
+                        t.font(&fonts::SANS_MEDIUM)
+                            .font_size(if screen_height() < 430.0 { 12 } else { 14 })
+                            .color(pal.text)
+                    });
+                    if let PickerTarget::Button(slot) = target {
+                        let device = &app.device_view.device;
+                        let unplaced = slot.starts_with("control_")
+                            && app.picker_anchor.is_none()
+                            && super::mouse_view::matches_device(device)
+                            && super::mouse_view::target_number(device, target).is_none();
+                        if unplaced && !app.naming_button {
+                            let task = device
+                                .capabilities
+                                .buttons
+                                .iter()
+                                .find(|button| &button.slot == slot)
+                                .and_then(|button| button.default_task());
+                            let detail = task.map_or_else(
+                                || {
+                                    "The device report has no location or factory action."
+                                        .to_owned()
+                                },
+                                |task| format!("Factory action: {task}. Position not reported."),
+                            );
+                            ui.text(&detail, |t| {
+                                t.font(&fonts::SANS).font_size(13).color(pal.muted)
+                            });
+                            ui.element()
+                                .id("name_button")
+                                .height(fixed!(26.0))
+                                .corner_radius(5.0)
+                                .background_color(pal.s2)
+                                .accessibility(|a| a.button("Name this button"))
+                                .layout(|l| l.align(Left, CenterY).padding((0, 8, 0, 8)))
+                                .children(|ui| {
+                                    ui.text("Name this button", |t| {
+                                        t.font(&fonts::SANS_SEMIBOLD)
+                                            .font_size(13)
+                                            .color(pal.accent)
+                                    });
+                                    if ui.just_pressed() {
+                                        app.naming_button = true;
+                                        let name = app
+                                            .prefs
+                                            .button_names
+                                            .get(&alias_key)
+                                            .map(String::as_str)
+                                            .unwrap_or("");
+                                        ui.set_text_value("button_name_input", name);
+                                        ui.set_focus("button_name_input");
+                                    }
+                                });
+                        }
+                    }
+                });
+            ui.element()
+                .id("picker_close")
+                .width(fixed!(28.0))
+                .height(fixed!(28.0))
+                .corner_radius(8.0)
+                .background_color(pal.s2)
+                .accessibility(|a| a.button("Close action picker"))
+                .layout(|l| l.align(CenterX, CenterY))
+                .children(|ui| {
+                    if ui.just_pressed() {
+                        *close = true;
+                    }
+                    widgets::icon(ui, &icons::CLOSE, 12.0, pal.muted);
+                });
+        });
+}
+
 fn header(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) {
     let pal = app.pal;
     ui.element()
@@ -425,207 +737,12 @@ fn header(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) 
             }
         })
         .children(|ui| {
-            ui.element()
-                .width(grow!())
-                .height(fit!())
-                .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(8))
-                .children(|ui| {
-                    ui.element()
-                        .width(grow!())
-                        .height(fit!())
-                        .layout(|l| l.direction(TopToBottom).gap(3))
-                        .children(|ui| {
-                            let label = if app.picker_anchor.is_some()
-                                && matches!(target, PickerTarget::Gesture(_))
-                            {
-                                if app.picker_anchor == Some("mouse_haptic") {
-                                    "Haptic Sense Panel tap"
-                                } else {
-                                    "Gesture button tap"
-                                }
-                            } else {
-                                app.picker_row_label
-                                    .as_deref()
-                                    .unwrap_or_else(|| target.label(&app.device_view.device))
-                            };
-                            let alias_key = match target {
-                                PickerTarget::Button(slot) => {
-                                    format!("{}/{}", app.device_view.device.display_name(), slot)
-                                }
-                                _ => String::new(),
-                            };
-                            let label = app
-                                .prefs
-                                .button_names
-                                .get(&alias_key)
-                                .map(String::as_str)
-                                .unwrap_or(label);
-                            let number = app.picker_anchor.and_then(|id| {
-                                super::mouse_view::control_number(&app.device_view.device, id)
-                            });
-                            let number = number.or_else(|| {
-                                if app.section == super::Section::Buttons {
-                                    super::mouse_view::target_number(
-                                        &app.device_view.device,
-                                        target,
-                                    )
-                                } else {
-                                    None
-                                }
-                            });
-                            if let Some(n) = number {
-                                ui.element()
-                                    .width(grow!())
-                                    .height(fit!())
-                                    .layout(|l| {
-                                        l.direction(LeftToRight).align(Left, CenterY).gap(9)
-                                    })
-                                    .children(|ui| {
-                                        ui.element()
-                                            .width(fixed!(23.0))
-                                            .height(fixed!(23.0))
-                                            .corner_radius(12.0)
-                                            .background_color(pal.accent)
-                                            .layout(|l| l.align(CenterX, CenterY))
-                                            .children(|ui| {
-                                                ui.text(&n.to_string(), |t| {
-                                                    t.font(&fonts::MONO_BOLD)
-                                                        .font_size(14)
-                                                        .color(pal.accent_ink)
-                                                });
-                                            });
-                                        ui.text(label, |t| {
-                                            t.font(&fonts::SANS_SEMIBOLD)
-                                                .font_size(19)
-                                                .color(pal.text)
-                                        });
-                                    });
-                            } else {
-                                ui.text(label, |t| {
-                                    t.font(&fonts::SANS_SEMIBOLD).font_size(19).color(pal.text)
-                                });
-                            }
-                            let profile = if app.picker_anchor == Some("mouse_haptic") {
-                                if matches!(target, PickerTarget::Gesture(_)) {
-                                    "Tap the thumb panel"
-                                } else {
-                                    "Press the thumb panel"
-                                }
-                            } else {
-                                app.profile_at(app.selected_profile)
-                                    .map(|p| p.name.as_str())
-                                    .unwrap_or("Default")
-                            };
-                            let control_id = match target {
-                                PickerTarget::Button(slot) if app.picker_anchor.is_none() => {
-                                    slot.strip_prefix("control_")
-                                }
-                                _ => None,
-                            };
-                            let pending =
-                                app.pending_action.as_ref().filter(|_| !app.shortcut_editor);
-                            let subtitle = if let Some(action) = pending {
-                                let display = actions::display_for(app, target, action);
-                                let name = if display.label.is_empty() {
-                                    display.keys.join(" + ")
-                                } else {
-                                    display.label
-                                };
-                                format!("{profile}  /  Unsaved: {name}")
-                            } else if let Some(id) = control_id {
-                                format!("{profile}  /  Control 0x{}", id.to_uppercase())
-                            } else if app.shortcut_editor {
-                                profile.to_owned()
-                            } else {
-                                let display = actions::assignment(app, target);
-                                let assigned = if display.label.is_empty() {
-                                    display.keys.join(" + ")
-                                } else {
-                                    display.label
-                                };
-                                format!("{profile}  /  Assigned: {assigned}")
-                            };
-                            let subtitle = if app.device_view.paused {
-                                format!("{subtitle}  /  Remapping paused")
-                            } else {
-                                subtitle
-                            };
-                            ui.text(&subtitle, |t| {
-                                t.font(&fonts::SANS_MEDIUM)
-                                    .font_size(if screen_height() < 430.0 { 12 } else { 14 })
-                                    .color(pal.text)
-                            });
-                            if let PickerTarget::Button(slot) = target {
-                                let device = &app.device_view.device;
-                                let unplaced = slot.starts_with("control_")
-                                    && app.picker_anchor.is_none()
-                                    && super::mouse_view::matches_device(device)
-                                    && super::mouse_view::target_number(device, target).is_none();
-                                if unplaced && !app.naming_button {
-                                    let task = device
-                                        .capabilities
-                                        .buttons
-                                        .iter()
-                                        .find(|button| &button.slot == slot)
-                                        .and_then(|button| button.default_task());
-                                    let detail = task.map_or_else(
-                                        || {
-                                            "The device report has no location or factory action."
-                                                .to_owned()
-                                        },
-                                        |task| {
-                                            format!(
-                                                "Factory action: {task}. Position not reported."
-                                            )
-                                        },
-                                    );
-                                    ui.text(&detail, |t| {
-                                        t.font(&fonts::SANS).font_size(13).color(pal.muted)
-                                    });
-                                    ui.element()
-                                        .id("name_button")
-                                        .height(fixed!(26.0))
-                                        .corner_radius(5.0)
-                                        .background_color(pal.s2)
-                                        .accessibility(|a| a.button("Name this button"))
-                                        .layout(|l| l.align(Left, CenterY).padding((0, 8, 0, 8)))
-                                        .children(|ui| {
-                                            ui.text("Name this button", |t| {
-                                                t.font(&fonts::SANS_SEMIBOLD)
-                                                    .font_size(13)
-                                                    .color(pal.accent)
-                                            });
-                                            if ui.just_pressed() {
-                                                app.naming_button = true;
-                                                let name = app
-                                                    .prefs
-                                                    .button_names
-                                                    .get(&alias_key)
-                                                    .map(String::as_str)
-                                                    .unwrap_or("");
-                                                ui.set_text_value("button_name_input", name);
-                                                ui.set_focus("button_name_input");
-                                            }
-                                        });
-                                }
-                            }
-                        });
-                    ui.element()
-                        .id("picker_close")
-                        .width(fixed!(28.0))
-                        .height(fixed!(28.0))
-                        .corner_radius(8.0)
-                        .background_color(pal.s2)
-                        .accessibility(|a| a.button("Close action picker"))
-                        .layout(|l| l.align(CenterX, CenterY))
-                        .children(|ui| {
-                            if ui.just_pressed() {
-                                *close = true;
-                            }
-                            widgets::icon(ui, &icons::CLOSE, 12.0, pal.muted);
-                        });
-                });
-            if app.failed_assignment.is_some() || app.naming_button {
+            if app.wheel_draft.is_some() {
+                wheel_header(ui, app, target, close);
+            } else {
+                assignment_heading(ui, app, target, close);
+            }
+            if app.failed_assignment.is_some() || app.naming_button || app.scrolling_tab {
                 return;
             }
             ui.element()
@@ -649,6 +766,7 @@ fn header(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) 
                             },
                         ),
                     ] {
+                        let nested = app.wheel_draft.is_some();
                         let selected = keyboard == app.shortcut_editor;
                         ui.element()
                             .id(id)
@@ -661,6 +779,13 @@ fn header(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) 
                                 super::theme::TRANSPARENT
                             })
                             .border(|b| {
+                                if nested {
+                                    return b.all(1).color(if selected {
+                                        pal.line_strong
+                                    } else {
+                                        super::theme::TRANSPARENT
+                                    });
+                                }
                                 b.bottom(2).color(if selected {
                                     pal.accent
                                 } else {
@@ -687,6 +812,12 @@ fn header(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) 
                 });
             if app.shortcut_editor || app.failed_assignment.is_some() {
                 return;
+            }
+            if has_mouse_actions(app, target) && app.picker_query.is_empty() {
+                wheel_action_tabs(ui, app);
+                if app.picker_speed_editor {
+                    return;
+                }
             }
             let focused = ui.focused_element() == Some("picker_search".into());
             ui.element()
@@ -739,8 +870,10 @@ fn header(ui: &mut Ui2, app: &mut App, target: &PickerTarget, close: &mut bool) 
                 });
         });
     if app.shortcut_editor
+        || app.scrolling_tab
         || app.failed_assignment.is_some()
         || app.naming_button
+        || app.picker_speed_editor
         || app.picker_fresh
     {
         return;
@@ -776,6 +909,9 @@ fn wheel_action_tabs(ui: &mut Ui2, app: &mut App) {
                 ),
                 ("browse_wheel_actions", "All actions", true),
             ] {
+                if presets && app.picker_speed_editor {
+                    continue;
+                }
                 let active = presets == app.wheel_presets && !app.picker_speed_editor;
                 ui.element()
                     .id(id)
@@ -873,23 +1009,24 @@ fn device_actions(ui: &mut Ui2, app: &mut App, query: &str, chosen: &mut Option<
         .layout(|l| l.direction(TopToBottom).gap(6).padding((8, 16, 8, 16)))
         .children(|ui| {
             if editing {
-                let range = format!(
-                    "{} to {} DPI",
-                    choices.iter().min().unwrap(),
-                    choices.iter().max().unwrap()
-                );
-                if side_by_side {
-                    ui.text(&format!("Two pointer speeds · {range}"), |t| {
-                        t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
-                    });
+                let steps = if choices.len() <= 6 {
+                    format!("{} supported DPI values", choices.len())
                 } else {
+                    format!(
+                        "{} steps · {} to {} DPI",
+                        choices.len(),
+                        choices.iter().min().unwrap(),
+                        choices.iter().max().unwrap()
+                    )
+                };
+                if !side_by_side {
                     ui.text("Switch between two pointer speeds", |t| {
                         t.font(&fonts::SANS_SEMIBOLD).font_size(15).color(pal.text)
                     });
-                    ui.text(&format!("Supported range: {range}"), |t| {
-                        t.font(&fonts::SANS).font_size(14).color(pal.muted)
-                    });
                 }
+                ui.text(&steps, |t| {
+                    t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
+                });
             }
             ui.element()
                 .width(grow!())
@@ -961,43 +1098,77 @@ fn device_actions(ui: &mut Ui2, app: &mut App, query: &str, chosen: &mut Option<
                                 .unwrap_or(0);
                             ui.element()
                                 .width(grow!())
-                                .height(fixed!(32.0))
-                                .layout(|l| l.direction(LeftToRight).gap(8).align(Left, CenterY))
+                                .height(fit!())
+                                .layout(|l| l.direction(TopToBottom).gap(3))
                                 .children(|ui| {
-                                    ui.text(&format!("Speed {}", i + 1), |t| {
-                                        t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
-                                    });
-                                    let focused = ui.focused_element() == Some(field.clone());
                                     ui.element()
-                                        .width(fixed!(64.0))
-                                        .height(fixed!(30.0))
-                                        .corner_radius(5.0)
-                                        .background_color(pal.win)
-                                        .border(|b| {
-                                            b.all(1).color(if focused {
-                                                pal.accent
-                                            } else {
-                                                pal.line_strong
-                                            })
+                                        .width(grow!())
+                                        .height(fixed!(32.0))
+                                        .layout(|l| {
+                                            l.direction(LeftToRight).align(Left, CenterY).gap(8)
                                         })
-                                        .layout(|l| l.align(Left, CenterY).padding((0, 6, 0, 6)))
                                         .children(|ui| {
+                                            ui.text(&format!("Speed {}", i + 1), |t| {
+                                                t.font(&fonts::SANS_SEMIBOLD)
+                                                    .font_size(14)
+                                                    .color(pal.text)
+                                            });
+                                            let focused =
+                                                ui.focused_element() == Some(field.clone());
                                             ui.element()
-                                                .id(field.clone())
-                                                .width(grow!())
-                                                .height(fixed!(24.0))
-                                                .text_input(|t| {
-                                                    t.font(&fonts::MONO_MEDIUM)
-                                                        .font_size(14)
-                                                        .text_color(pal.text)
-                                                        .cursor_color(pal.accent)
+                                                .width(fixed!(64.0))
+                                                .height(fixed!(30.0))
+                                                .corner_radius(5.0)
+                                                .background_color(pal.win)
+                                                .border(|b| {
+                                                    b.all(1).color(if focused {
+                                                        pal.accent
+                                                    } else {
+                                                        pal.line_strong
+                                                    })
                                                 })
-                                                .empty();
+                                                .layout(|l| {
+                                                    l.align(Left, CenterY).padding((0, 6, 0, 6))
+                                                })
+                                                .children(|ui| {
+                                                    ui.element()
+                                                        .id(field.clone())
+                                                        .width(grow!())
+                                                        .height(fixed!(24.0))
+                                                        .text_input(|t| {
+                                                            t.font(&fonts::MONO_MEDIUM)
+                                                                .font_size(14)
+                                                                .text_color(pal.text)
+                                                                .cursor_color(pal.accent)
+                                                        })
+                                                        .empty();
+                                                });
+                                            ui.text("DPI", |t| {
+                                                t.font(&fonts::SANS).font_size(13).color(pal.muted)
+                                            });
                                         });
-                                    ui.text("DPI", |t| {
-                                        t.font(&fonts::SANS).font_size(13).color(pal.muted)
-                                    });
-                                    if let Some(v) = widgets::slider(
+                                    if choices.len() <= 6 {
+                                        ui.element()
+                                            .width(grow!())
+                                            .height(fit!())
+                                            .layout(|l| l.direction(LeftToRight).gap(3))
+                                            .children(|ui| {
+                                                for (j, step) in choices.iter().enumerate() {
+                                                    if super::scroll::choice(
+                                                        ui,
+                                                        &pal,
+                                                        (*slider_id, j as u32).into(),
+                                                        &step.to_string(),
+                                                        selected == j,
+                                                    ) {
+                                                        ui.set_text_value(
+                                                            field.clone(),
+                                                            &step.to_string(),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                    } else if let Some(v) = widgets::slider(
                                         ui,
                                         &pal,
                                         *slider_id,
@@ -1029,8 +1200,15 @@ fn device_actions(ui: &mut Ui2, app: &mut App, query: &str, chosen: &mut Option<
                 ui.element()
                     .id("dpi_outlook")
                     .width(grow!())
-                    .height(fixed!(24.0))
-                    .layout(|l| l.align(Left, CenterY))
+                    .height(fixed!(30.0))
+                    .corner_radius(6.0)
+                    .background_color(pal.s2)
+                    .layout(|l| {
+                        l.direction(LeftToRight)
+                            .align(Left, CenterY)
+                            .gap(8)
+                            .padding((0, 8, 0, 8))
+                    })
                     .children(|ui| {
                         if let Some(current) = current_dpi.filter(|_| distinct) {
                             let Ok(next) = crate::hidpp::features::dpi::toggle_target(
@@ -1041,27 +1219,36 @@ fn device_actions(ui: &mut Ui2, app: &mut App, query: &str, chosen: &mut Option<
                             ) else {
                                 return;
                             };
+                            ui.text(&format!("Current  {current} DPI"), |t| {
+                                t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
+                            });
+                            widgets::icon(ui, &icons::CHEVRON_RIGHT, 13.0, pal.muted);
+                            ui.text(&format!("Next press  {next} DPI"), |t| {
+                                t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
+                            });
+                        } else if !distinct {
                             ui.text(
-                                &format!("Current: {current} DPI     Next press: {next} DPI"),
-                                |t| t.font(&fonts::SANS_SEMIBOLD).font_size(15).color(pal.text),
+                                if valid {
+                                    "Choose two different speeds"
+                                } else {
+                                    "Enter a DPI value reported by this mouse"
+                                },
+                                |t| {
+                                    t.font(&fonts::SANS_SEMIBOLD)
+                                        .font_size(13)
+                                        .color(pal.danger)
+                                },
                             );
+                        } else {
+                            ui.text("Each press switches between these speeds", |t| {
+                                t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
+                            });
                         }
                     });
                 if distinct {
                     *chosen = Some(Action::ChangePointerSpeed {
                         first: app.picker_dpi[0],
                         second: app.picker_dpi[1],
-                    });
-                } else {
-                    let reason = if valid {
-                        "Choose two different speeds"
-                    } else {
-                        "Enter a DPI value reported by this mouse"
-                    };
-                    ui.text(reason, |t| {
-                        t.font(&fonts::SANS_SEMIBOLD)
-                            .font_size(14)
-                            .color(pal.danger)
                     });
                 }
             }
@@ -1173,6 +1360,14 @@ type ActionChoice = (
 );
 type ActionGroup = (String, Vec<ActionChoice>);
 
+fn shortcut_hint(ui: &mut Ui2, pal: &super::theme::Palette, keys: &[String]) {
+    if !keys.is_empty() {
+        ui.text(&keys.join(" + "), |t| {
+            t.font(&fonts::MONO_BOLD).font_size(12).color(pal.muted)
+        });
+    }
+}
+
 fn browse_categories(
     ui: &mut Ui2,
     app: &mut App,
@@ -1186,7 +1381,8 @@ fn browse_categories(
             .bounding_box("picker_panel")
             .is_some_and(|r| r.width >= 600.0);
     let columns = if wide_short { 2 } else { 1 };
-    let rail_width = 136.0;
+    let wheel = app.wheel_draft.is_some();
+    let rail_width = if wheel { 124.0 } else { 136.0 };
     ui.element()
         .width(grow!())
         .height(grow!(0.0))
@@ -1206,7 +1402,7 @@ fn browse_categories(
                         .padding((3, 7, 4, 2))
                 })
                 .children(|ui| {
-                    if !wide_short {
+                    if !wide_short && !wheel {
                         widgets::eyebrow(ui, &pal, "Categories");
                     }
                     for (i, (name, _)) in groups.iter().enumerate() {
@@ -1216,7 +1412,13 @@ fn browse_categories(
                         ui.element()
                             .id(id)
                             .width(grow!())
-                            .height(fixed!(if wide_short { 22.0 } else { 32.0 }))
+                            .height(fixed!(if wide_short {
+                                22.0
+                            } else if wheel {
+                                25.0
+                            } else {
+                                32.0
+                            }))
                             .corner_radius(6.0)
                             .accessibility(|a| a.button(name))
                             .border(|b| {
@@ -1270,15 +1472,18 @@ fn browse_categories(
                 })
                 .layout(|l| l.direction(TopToBottom).gap(3).padding((3, 9, 4, 0)))
                 .children(|ui| {
-                    ui.element()
-                        .height(fixed!(28.0))
-                        .layout(|l| l.align(Left, CenterY))
-                        .children(|ui| {
-                            let hint = draft_replacement_hint(app, current);
-                            ui.text(hint.as_deref().unwrap_or("Select an action"), |t| {
-                                t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
+                    if !wheel || draft_replacement_hint(app, current).is_some() {
+                        ui.element()
+                            .height(fixed!(24.0))
+                            .layout(|l| l.align(Left, CenterY))
+                            .children(|ui| {
+                                let hint = draft_replacement_hint(app, current);
+                                ui.text(
+                                    hint.as_deref().unwrap_or(&groups[app.picker_category].0),
+                                    |t| t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text),
+                                );
                             });
-                        });
+                    }
                     for (line, pair) in choices.chunks(columns).enumerate() {
                         ui.element()
                             .width(grow!())
@@ -1306,10 +1511,12 @@ fn browse_categories(
                                         .width(grow!())
                                         .height(fixed!(if wide_short {
                                             32.0
+                                        } else if wheel {
+                                            27.0
                                         } else if screen_width() < 840.0 {
                                             42.0
                                         } else {
-                                            34.0
+                                            31.0
                                         }))
                                         .corner_radius(6.0)
                                         .background_color(if active || hover {
@@ -1341,13 +1548,7 @@ fn browse_categories(
                                                     });
                                                 },
                                             );
-                                            if !keys.is_empty() {
-                                                ui.text(&keys.join(" + "), |t| {
-                                                    t.font(&fonts::SANS_MEDIUM)
-                                                        .font_size(14)
-                                                        .color(pal.muted)
-                                                });
-                                            }
+                                            shortcut_hint(ui, &pal, keys);
                                             if active && app.pending_action.is_some() {
                                                 ui.text("Draft", |t| {
                                                     t.font(&fonts::SANS_SEMIBOLD)
@@ -1556,17 +1757,18 @@ fn results(
                     .height(fit!())
                     .layout(|l| l.padding((8, 10, 4, 10)))
                     .children(|ui| {
-                        let heading = if gi == 0 {
-                            draft_replacement_hint(app, current).unwrap_or_else(|| {
-                                if app.device_view.paused {
-                                    "Select an action".to_owned()
-                                } else {
-                                    header.clone()
-                                }
-                            })
+                        let count = items.len();
+                        let result_count = if count == 1 {
+                            "1 match".to_owned()
                         } else {
-                            header.clone()
+                            format!("{count} matches")
                         };
+                        let heading = if gi == 0 {
+                            draft_replacement_hint(app, current)
+                        } else {
+                            None
+                        }
+                        .unwrap_or_else(|| format!("{header}  ·  {result_count}"));
                         ui.text(&heading, |t| {
                             t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
                         });
@@ -1648,20 +1850,27 @@ fn results(
                                         });
                                     }
                                 });
-                            for k in keys {
-                                widgets::keycap(ui, &pal, k);
-                            }
+                            shortcut_hint(ui, &pal, keys);
                             if !is_current {
-                                ui.text("Select", |t| {
-                                    t.font(&fonts::SANS_SEMIBOLD)
-                                        .font_size(13)
-                                        .color(pal.accent)
-                                });
+                                ui.element()
+                                    .height(fixed!(26.0))
+                                    .corner_radius(6.0)
+                                    .border(|b| b.all(1).color(pal.line_strong))
+                                    .background_color(pal.s2)
+                                    .layout(|l| l.align(CenterX, CenterY).padding((0, 9, 0, 9)))
+                                    .children(|ui| {
+                                        ui.text("Select", |t| {
+                                            t.font(&fonts::SANS_SEMIBOLD)
+                                                .font_size(13)
+                                                .color(pal.text)
+                                        });
+                                    });
                             }
                             if is_current && app.pending_action.is_some() {
-                                ui.text("Draft", |t| {
+                                widgets::icon(ui, &icons::CHECK, 14.0, pal.accent);
+                                ui.text("Unsaved", |t| {
                                     t.font(&fonts::SANS_SEMIBOLD)
-                                        .font_size(12)
+                                        .font_size(13)
                                         .color(pal.accent)
                                 });
                             } else if is_current {
@@ -1726,9 +1935,10 @@ fn shortcut_editor(
                         });
                     }
                 });
-            ui.text("Modifiers: hold while recording or select below", |t| {
-                t.font(&fonts::SANS_BOLD).font_size(13).color(pal.faint)
-            });
+            ui.text(
+                "Hold modifiers while recording, or choose them here.",
+                |t| t.font(&fonts::SANS_BOLD).font_size(13).color(pal.faint),
+            );
             ui.element()
                 .width(grow!())
                 .height(fit!())
@@ -1744,15 +1954,17 @@ fn shortcut_editor(
                     .enumerate()
                     {
                         let on = mods.contains(&m);
+                        let state_label =
+                            format!("{label}, {}", if on { "selected" } else { "off" });
                         let id: Id = ("mod", mi as u32).into();
                         ui.element()
                             .id(id)
-                            .accessibility(|a| a.button(label))
+                            .accessibility(|a| a.button(&state_label))
                             .width(grow!())
                             .height(fixed!(34.0))
                             .corner_radius(8.0)
                             .background_color(if on {
-                                super::theme::Palette::mix(pal.accent, 16.0, pal.surface)
+                                super::theme::Palette::mix(pal.accent, 24.0, pal.surface)
                             } else {
                                 super::theme::TRANSPARENT
                             })
@@ -1811,9 +2023,9 @@ fn shortcut_editor(
                             let label = if capturing {
                                 "Press a key"
                             } else if unchanged {
-                                "Recorded key"
+                                "Saved shortcut"
                             } else {
-                                "New shortcut"
+                                "Unsaved shortcut"
                             };
                             ui.text(label, |t| {
                                 t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
@@ -1867,7 +2079,7 @@ fn shortcut_editor(
                             let label = if capturing {
                                 "Stop recording".to_string()
                             } else {
-                                key.map(|_| "Change key".to_owned())
+                                key.map(|_| "Record again".to_owned())
                                     .unwrap_or_else(|| "Record key".into())
                             };
                             ui.text(&label, |t| {
@@ -1897,9 +2109,7 @@ fn shortcut_editor(
         app.capturing_key = true;
     }
     if assign {
-        if let Some(k) = key {
-            *chosen = Some(Action::key(&app.custom_mods, k));
-        }
+        *chosen = Some(key.map_or_else(|| current.clone(), |k| Action::key(&app.custom_mods, k)));
     }
 }
 
@@ -1910,21 +2120,91 @@ enum SaveState {
     Saved,
 }
 enum EditorTab {
+    Scrolling,
     Actions,
     Shortcut,
 }
 
 fn assignment_footer(
     ui: &mut Ui2,
-    app: &App,
+    app: &mut App,
     tab: EditorTab,
     state: SaveState,
     close: &mut bool,
 ) -> bool {
     let pal = app.pal;
+    if app.wheel_switch.is_some() {
+        ui.element()
+            .width(grow!())
+            .height(fit!())
+            .border(|b| b.top(1).color(pal.line))
+            .layout(|l| {
+                l.direction(TopToBottom)
+                    .align(Left, CenterY)
+                    .gap(6)
+                    .padding((6, 12, 0, 12))
+            })
+            .children(|ui| {
+                ui.text("Discard wheel changes and switch controls?", |t| {
+                    t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.text)
+                });
+                ui.element()
+                    .width(grow!())
+                    .height(fit!())
+                    .layout(|l| l.direction(LeftToRight).gap(7))
+                    .children(|ui| {
+                        for (id, label, keep) in [
+                            ("keep_wheel", "Keep editing", true),
+                            ("discard_wheel", "Discard and switch", false),
+                        ] {
+                            ui.element()
+                                .id(id)
+                                .width(grow!())
+                                .height(fixed!(30.0))
+                                .corner_radius(6.0)
+                                .background_color(if keep { pal.s2 } else { pal.win })
+                                .border(|b| {
+                                    b.all(1)
+                                        .color(if keep { pal.accent } else { pal.line_strong })
+                                })
+                                .layout(|l| l.align(CenterX, CenterY))
+                                .accessibility(|a| a.button(label))
+                                .children(|ui| {
+                                    ui.text(label, |t| {
+                                        t.font(&fonts::SANS_SEMIBOLD).font_size(13).color(pal.text)
+                                    });
+                                    if ui.just_pressed() {
+                                        if let Some((target, anchor)) = app.wheel_switch.take() {
+                                            if !keep {
+                                                app.open_button_popover(target, anchor);
+                                            }
+                                        }
+                                    }
+                                });
+                        }
+                    });
+            });
+        return false;
+    }
     let (cancel_id, save_id, save_label) = match tab {
+        EditorTab::Scrolling => ("cancel_wheel", "save_wheel", "Save"),
         EditorTab::Actions => ("cancel_action", "save_action", "Save action"),
         EditorTab::Shortcut => ("cancel_shortcut", "assign", "Save shortcut"),
+    };
+    let save_label = if app.wheel_draft.is_some() {
+        "Save"
+    } else {
+        save_label
+    };
+    let state = if app
+        .wheel_draft
+        .as_ref()
+        .is_some_and(|d| d != &app.draft.device)
+        && !app.capturing_key
+    {
+        SaveState::Ready
+    } else {
+        state
     };
     let mut assign = false;
     ui.element()
@@ -1968,6 +2248,10 @@ fn assignment_footer(
 
             if app.device_view.paused {
                 ui.text("Applies after resume", |t| {
+                    t.font(&fonts::SANS_MEDIUM).font_size(12).color(pal.muted)
+                });
+            } else if app.wheel_draft.is_some() && state == SaveState::Ready {
+                ui.text("Unsaved changes", |t| {
                     t.font(&fonts::SANS_MEDIUM).font_size(12).color(pal.muted)
                 });
             }
