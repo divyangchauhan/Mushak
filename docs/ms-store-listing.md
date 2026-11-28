@@ -81,18 +81,20 @@ Actions Ring, or haptic intensity controls.
 
 ## Screenshots
 
-Upload these 1366 by 768 PNG files in order:
+Upload these 1936 by 1336 PNG files in order. The app shows a simulated MX Master 2S and sample profiles.
 
-1. `screenshot-1-buttons.png`
-   Caption: Remap the side and middle buttons for each application.
-2. `screenshot-2-scroll.png`
-   Caption: Choose ratchet, free-spin, or SmartShift and tune the wheel.
-3. `screenshot-3-gestures.png`
-   Caption: Assign actions to a thumb-button tap and four swipe directions.
-4. `screenshot-4-profiles.png`
-   Caption: Create and reorder profiles that follow the active application.
-5. `screenshot-5-device.png`
-   Caption: Read battery, firmware, connection, and DPI from the mouse.
+1. `screenshot-1-mouse-controls.png`
+   Caption: Select a control on the mouse to see what it does in the current profile.
+2. `screenshot-2-scroll-wheel.png`
+   Caption: Select the scroll wheel to adjust SmartShift, scrolling direction, or its middle click.
+3. `screenshot-3-button-actions.png`
+   Caption: Select the Back button to search for an action or assign a keyboard shortcut.
+4. `screenshot-4-gestures.png`
+   Caption: Assign actions to the gesture button tap and each of its four swipe directions.
+5. `screenshot-5-profiles.png`
+   Caption: Choose which apps use a profile and edit their mouse controls.
+6. `screenshot-6-device.png`
+   Caption: Check the mouse connection, firmware, and battery. Choose a supported pointer speed.
 
 The files are in `docs/store-assets/`. Use `StoreLogo-300x300.png` as the 1:1
 app tile icon.

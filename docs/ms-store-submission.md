@@ -13,7 +13,7 @@ The following work is in the repository:
 - The x64 MSVC build links the C runtime statically. Package inspection rejects
   external Visual C++ runtime DLL imports, including delay-loaded imports.
 - `test-msix.ps1` runs the Windows App Certification Kit.
-- Store listing copy, five desktop screenshots, and a 300 by 300 logo are under
+- Store listing copy, six desktop screenshots, and a 300 by 300 logo are under
   `docs/`.
 - `PRIVACY.md` provides a stable public policy URL after this work reaches
   `main`.
