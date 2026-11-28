@@ -104,4 +104,4 @@ app tile icon.
 - Privacy URL: <https://github.com/divyangchauhan/Mushak/blob/main/PRIVACY.md>
 - Copyright: Copyright 2026 Divyang Chauhan
 - License: MIT, <https://github.com/divyangchauhan/Mushak/blob/main/LICENSE>
-- What's new: The redesigned settings window includes light and dark themes and a compact layout for smaller windows. Switch between Actions and Keyboard shortcut without moving the tabs or mouse diagram. Search for an action, record a shortcut, or cancel an edit. Existing profiles, gesture assignments, and mouse settings carry over.
+- What's new: Open Mouse controls and select the scroll wheel to change scrolling or assign its middle click. Other mouse buttons open their own action and keyboard shortcut editors. In compact windows, Save and Cancel stay within reach while you switch tabs or record a shortcut. Compatible mice show their supported pointer speeds.
