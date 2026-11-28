@@ -1,0 +1,1 @@
+Open Mouse controls and select the scroll wheel to change scrolling or assign its middle click. Other mouse buttons open their own action and keyboard shortcut editors. In compact windows, Save and Cancel stay within reach while you switch tabs or record a shortcut. Compatible mice show their supported pointer speeds.
