@@ -13,6 +13,7 @@ struct Fixture {
     name: &'static str,
     connection: ConnectionKind,
     features: Vec<u16>,
+    battery_status_caps: Option<[u8; 2]>,
     multiplier: u8,
     controls: Vec<(u16, bool)>,
     dpi_entries: Vec<u16>,
@@ -80,7 +81,12 @@ fn simulated_mouse(fixture: Fixture) -> (Device, Arc<Mutex<Vec<Vec<u8>>>>) {
                 payload.extend_from_slice(&[0, 0, 0x20, 0, 0, 0, u8::from(raw)]);
             }
             (FEAT_REPROG_CONTROLS_V4, 3) => {}
-            (FEAT_BATTERY_STATUS, 0) => payload.extend_from_slice(&[80, 50, 0]),
+            (FEAT_BATTERY_STATUS, 0) => payload.extend_from_slice(&[50, 20, 0]),
+            (FEAT_BATTERY_STATUS, 1) => payload.extend_from_slice(
+                &fixture
+                    .battery_status_caps
+                    .ok_or_else(|| anyhow::anyhow!("battery capabilities unavailable"))?,
+            ),
             (FEAT_UNIFIED_BATTERY, 1) => payload.extend_from_slice(&[85, 4, 0, 0]),
             (FEAT_BATTERY_VOLTAGE, 0) => payload.extend_from_slice(&[0x0F, 0xA0, 0]),
             (FEAT_SMART_SHIFT, 0) => payload.extend_from_slice(&[2, 10, 20]),
@@ -160,9 +166,39 @@ fn fixture(
         name,
         connection,
         features,
+        battery_status_caps: Some([100, 0x06]),
         multiplier: 15,
         controls,
         dpi_entries: vec![400, 0xE064, 8000, 0],
+    }
+}
+
+#[test]
+fn battery_status_uses_reported_precision() {
+    for (capabilities, percent, level) in [
+        (Some([4, 0x04]), None, Some("Good")),
+        (Some([4, 0x06]), None, Some("Good")),
+        (Some([100, 0x04]), None, Some("Good")),
+        (Some([100, 0x06]), Some(50), None),
+        (None, None, None),
+    ] {
+        let mut input = fixture(
+            "Wireless Mouse MX Master 2S",
+            ConnectionKind::Bluetooth,
+            FEAT_BATTERY_STATUS,
+            false,
+            false,
+        );
+        input.battery_status_caps = capabilities;
+        let (mut mouse, _) = simulated_mouse(input);
+        mouse.discover().unwrap();
+        let reading = mouse.read_battery().unwrap();
+        assert_eq!(reading.percent, percent, "capabilities {capabilities:?}");
+        assert_eq!(
+            reading.level.as_deref(),
+            level,
+            "capabilities {capabilities:?}"
+        );
     }
 }
 

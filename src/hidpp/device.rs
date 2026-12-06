@@ -210,6 +210,7 @@ pub struct Device {
     pub(crate) transport: HidppTransport,
     pub(crate) index: u8,
     pub(crate) features: FeatureMap,
+    pub(crate) battery_status_has_mileage: Option<bool>,
     /// Reprogrammable controls (0x1B04), read once per connection.
     pub(crate) controls: Vec<ControlInfo>,
     pub(crate) capabilities: DeviceCapabilities,
@@ -228,6 +229,7 @@ impl Device {
             transport,
             index: 0xFF,
             features: FeatureMap::default(),
+            battery_status_has_mileage: None,
             controls: Vec::new(),
             capabilities: DeviceCapabilities::default(),
             dpi_values: Vec::new(),
@@ -379,6 +381,7 @@ impl Device {
             .get_dpi()
             .map(|(current, _)| self.dpi_values.contains(&current))
             .unwrap_or(false);
+        self.battery_status_has_mileage = self.read_battery_status_mileage();
         self.capabilities.battery = self.read_battery().is_ok();
     }
 

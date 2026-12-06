@@ -182,24 +182,23 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         .children(|ui| {
             if d.capabilities.battery {
                 stat_tile(ui, app, "Battery", |ui| {
-                    ui.element()
-                        .width(grow!())
-                        .height(fixed!(8.0))
-                        .corner_radius(99.0)
-                        .background_color(pal.s2)
-                        .layout(|l| l.direction(LeftToRight).align(Left, CenterY))
-                        .children(|ui| {
-                            if battery.is_none() {
-                                return;
-                            }
-                            let frac = battery.unwrap_or(0) as f32 / 100.0;
-                            ui.element()
-                                .width(ply_engine::layout::Sizing::Percent(frac.max(0.01)))
-                                .height(fixed!(8.0))
-                                .corner_radius(99.0)
-                                .background_color(batt_color)
-                                .empty();
-                        });
+                    if let Some(percent) = battery {
+                        let fill = f32::from(percent) / 100.0;
+                        ui.element()
+                            .width(grow!())
+                            .height(fixed!(8.0))
+                            .corner_radius(99.0)
+                            .background_color(pal.s2)
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY))
+                            .children(|ui| {
+                                ui.element()
+                                    .width(ply_engine::layout::Sizing::Percent(fill.max(0.01)))
+                                    .height(fixed!(8.0))
+                                    .corner_radius(99.0)
+                                    .background_color(batt_color)
+                                    .empty();
+                            });
+                    }
                     ui.text(&d.battery_label(), |t| {
                         t.font(&fonts::MONO_BOLD).font_size(15).color(pal.text)
                     });
