@@ -13,6 +13,17 @@ pub struct BatteryReading {
 }
 
 impl Device {
+    pub(crate) fn read_battery_status_mileage(&self) -> Option<bool> {
+        let reply = self.request(self.features.battery?, 1, &[]).ok()?;
+        let &[levels, flags, ..] = reply.raw.get(4..)? else {
+            return None;
+        };
+        // HID++ 0x1000 enables mileage only with at least ten levels and flag bit 1.
+        (2..=100)
+            .contains(&levels)
+            .then_some(levels >= 10 && flags & 0x02 != 0)
+    }
+
     pub(crate) fn read_battery(&self) -> Result<BatteryReading> {
         for (feature, index, function) in [
             (FEAT_UNIFIED_BATTERY, self.features.unified_battery, 1),
@@ -21,8 +32,7 @@ impl Device {
         ] {
             if let Some(index) = index {
                 if let Ok(reply) = self.request(index, function, &[]) {
-                    if let Ok(reading) = decode_battery(feature, reply.raw.get(4..).unwrap_or(&[]))
-                    {
+                    if let Ok(reading) = self.decode_battery_report(feature, &reply) {
                         return Ok(reading);
                     }
                 }
@@ -41,7 +51,7 @@ impl Device {
             (FEAT_BATTERY_VOLTAGE, self.features.battery_voltage),
         ] {
             if index == Some(report.feature_index()) {
-                if let Ok(battery) = decode_battery(feature, report.raw.get(4..).unwrap_or(&[])) {
+                if let Ok(battery) = self.decode_battery_report(feature, report) {
                     state::update_device_status(|s| {
                         s.battery_percent = battery.percent;
                         s.battery_voltage_mv = battery.voltage_mv;
@@ -54,9 +64,21 @@ impl Device {
         }
         false
     }
+
+    fn decode_battery_report(&self, feature: u16, report: &Report) -> Result<BatteryReading> {
+        decode_battery(
+            feature,
+            report.raw.get(4..).unwrap_or(&[]),
+            self.battery_status_has_mileage,
+        )
+    }
 }
 
-fn decode_battery(feature: u16, data: &[u8]) -> Result<BatteryReading> {
+fn decode_battery(
+    feature: u16,
+    data: &[u8],
+    status_has_mileage: Option<bool>,
+) -> Result<BatteryReading> {
     if data.len() < 3 {
         bail!("truncated battery report");
     }
@@ -66,9 +88,21 @@ fn decode_battery(feature: u16, data: &[u8]) -> Result<BatteryReading> {
             if data[0] > 100 {
                 bail!("invalid battery percentage");
             }
-            reading.percent = (data[0] > 0).then_some(data[0]);
             reading.charging = matches!(data[2], 1 | 2);
-            if feature == FEAT_UNIFIED_BATTERY && reading.percent.is_none() {
+            if feature == FEAT_UNIFIED_BATTERY || status_has_mileage == Some(true) {
+                reading.percent = (data[0] > 0).then_some(data[0]);
+            }
+            if feature == FEAT_BATTERY_STATUS && status_has_mileage == Some(false) {
+                // On 0x1000, zero means unknown. The other values map to charge levels.
+                reading.level = match data[0] {
+                    0 => None,
+                    1..=10 => Some("Critical"),
+                    11..=30 => Some("Low"),
+                    31..=80 => Some("Good"),
+                    _ => Some("Full"),
+                }
+                .map(str::to_owned);
+            } else if feature == FEAT_UNIFIED_BATTERY && reading.percent.is_none() {
                 reading.level = Some(
                     match data[1] {
                         8 => "Full",
@@ -102,21 +136,21 @@ mod tests {
     use super::*;
     #[test]
     fn decodes_each_battery_layout_without_inventing_a_percentage() {
-        let battery = decode_battery(FEAT_BATTERY_STATUS, &[73, 50, 1]).unwrap();
+        let battery = decode_battery(FEAT_BATTERY_STATUS, &[73, 50, 1], Some(true)).unwrap();
         assert_eq!(battery.percent, Some(73));
         assert!(battery.charging);
         assert!(
-            !decode_battery(FEAT_UNIFIED_BATTERY, &[100, 8, 3, 0])
+            !decode_battery(FEAT_UNIFIED_BATTERY, &[100, 8, 3, 0], None)
                 .unwrap()
                 .charging
         );
-        let coarse = decode_battery(FEAT_UNIFIED_BATTERY, &[0, 2, 0, 0]).unwrap();
+        let coarse = decode_battery(FEAT_UNIFIED_BATTERY, &[0, 2, 0, 0], None).unwrap();
         assert_eq!(coarse.percent, None);
         assert_eq!(coarse.level.as_deref(), Some("Low"));
-        let voltage = decode_battery(FEAT_BATTERY_VOLTAGE, &[0x0F, 0xA0, 0x80]).unwrap();
+        let voltage = decode_battery(FEAT_BATTERY_VOLTAGE, &[0x0F, 0xA0, 0x80], None).unwrap();
         assert_eq!(voltage.voltage_mv, Some(4000));
         assert_eq!(voltage.percent, None);
-        assert!(decode_battery(FEAT_BATTERY_STATUS, &[101, 0, 0]).is_err());
-        assert!(decode_battery(FEAT_UNIFIED_BATTERY, &[80]).is_err());
+        assert!(decode_battery(FEAT_BATTERY_STATUS, &[101, 0, 0], Some(true)).is_err());
+        assert!(decode_battery(FEAT_UNIFIED_BATTERY, &[80], None).is_err());
     }
 }

@@ -407,11 +407,6 @@ pub fn status_card(ui: &mut Ui2, app: &mut App, short: bool) {
         Some(p) if p <= 45 => pal.warn,
         _ => pal.good,
     };
-    let batt_text = match pct {
-        _ if awake => d.battery_label(),
-        _ => "—".to_string(),
-    };
-    let fill = pct.unwrap_or(0) as f32 / 100.0;
     let charging = d.charging;
 
     ui.element()
@@ -455,29 +450,33 @@ pub fn status_card(ui: &mut Ui2, app: &mut App, short: bool) {
             if !awake || !d.capabilities.battery {
                 return;
             }
+            let batt_text = if pct.is_some() {
+                d.battery_label()
+            } else {
+                format!("Battery: {}", d.battery_label())
+            };
             ui.element()
                 .width(grow!())
                 .height(fit!())
                 .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(9))
                 .children(|ui| {
-                    // Battery shell + fill.
-                    ui.element()
-                        .width(fixed!(34.0))
-                        .height(fixed!(17.0))
-                        .corner_radius(4.0)
-                        .border(|b| b.all(2).color(pal.muted))
-                        .layout(|l| l.direction(LeftToRight).align(Left, CenterY).padding(2))
-                        .children(|ui| {
-                            if pct.is_none() {
-                                return;
-                            }
-                            ui.element()
-                                .width(Sizing::Percent(fill.max(0.02)))
-                                .height(grow!())
-                                .corner_radius(2.0)
-                                .background_color(batt_color)
-                                .empty();
-                        });
+                    if let Some(percent) = pct {
+                        let fill = f32::from(percent) / 100.0;
+                        ui.element()
+                            .width(fixed!(34.0))
+                            .height(fixed!(17.0))
+                            .corner_radius(4.0)
+                            .border(|b| b.all(2).color(pal.muted))
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).padding(2))
+                            .children(|ui| {
+                                ui.element()
+                                    .width(Sizing::Percent(fill.max(0.02)))
+                                    .height(grow!())
+                                    .corner_radius(2.0)
+                                    .background_color(batt_color)
+                                    .empty();
+                            });
+                    }
                     ui.text(&batt_text, |t| {
                         t.font(&fonts::MONO_SEMIBOLD).font_size(13).color(pal.text)
                     });
