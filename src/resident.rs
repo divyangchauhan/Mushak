@@ -4,6 +4,7 @@
 //! `--settings` process; the two communicate through `config.toml` (edits) and
 //! `status.json` (live device status).
 
+use crate::analytics::AnalyticsScheduler;
 use crate::config::Config;
 use crate::hidpp::device::DeviceCommand;
 use crate::statusfile::{self, SharedStatus};
@@ -63,6 +64,7 @@ pub fn run() {
     let mut settings_child: Option<Child> = None;
     let mut last_status = Instant::now();
     let mut last_cfg_check = Instant::now();
+    let mut analytics = AnalyticsScheduler::new();
     let mut quit = false;
 
     while !quit {
@@ -133,6 +135,8 @@ pub fn run() {
             }
             last_cfg_check = Instant::now();
         }
+
+        analytics.poll(state::config().analytics_enabled);
 
         if let Some(c) = &mut settings_child {
             if matches!(c.try_wait(), Ok(Some(_))) {

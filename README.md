@@ -151,7 +151,8 @@ Settings has four sections.
   `chrome.exe`). Use *Pick a window* and click the target app within 4 seconds
   to capture its process name. Reorder / delete profiles; first match wins.
 - **Device** — connection type, battery, firmware, live DPI (slider bounded by
-  the device's own supported list), and the discovered HID++ feature table.
+  the device's own supported list), the discovered HID++ feature table, and the
+  toggle for anonymous daily usage statistics (see [PRIVACY.md](PRIVACY.md)).
 
 Config is saved to `%APPDATA%\Mushak\config.toml` (human-editable TOML) and
 applied on launch and reconnect.

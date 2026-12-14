@@ -28,6 +28,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Storage_Packaging_Appx",
     "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Networking_WinHttp",
     # WinRT StartupTask, used for start-with-Windows when running as an MSIX
     # package (the Store build); the unpackaged build keeps using the Run key.
     "Foundation",
