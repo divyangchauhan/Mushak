@@ -1,0 +1,17 @@
+name = "divyang-analytics-proxy"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# Bind to a neutral custom subdomain on your Cloudflare-managed zone so browser
+# ad blockers don't automatically filter web SDK traffic (e.g., ClinchCV).
+routes = [
+  { pattern = "t.divyang.dev", custom_domain = true }
+]
+
+[vars]
+POSTHOG_API_HOST = "eu.i.posthog.com"
+POSTHOG_ASSET_HOST = "eu-assets.i.posthog.com"
+# Set to "false" if you want PostHog to see client IPs (e.g., for country-level
+# GeoIP in web apps; desktop projects can still discard IPs in PostHog settings).
+STRIP_CLIENT_IP = "true"

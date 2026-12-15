@@ -30,6 +30,9 @@ jobs:
         run: cargo test --locked
 
       - name: Build release
+        env:
+          MUSHAK_POSTHOG_TOKEN: ${{ secrets.MUSHAK_POSTHOG_TOKEN }}
+          MUSHAK_POSTHOG_HOST: ${{ vars.MUSHAK_POSTHOG_HOST }}
         run: cargo build --release --locked
 
       # -- Signing hook (exe) -------------------------------------------------

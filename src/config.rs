@@ -233,6 +233,9 @@ pub struct Config {
     pub device: DeviceConfig,
     pub gestures: GestureConfig,
     pub start_with_windows: bool,
+    /// Send at most one anonymous daily active ping (DAU/WAU/MAU) via PostHog.
+    /// Has no effect in builds without a compiled `MUSHAK_POSTHOG_TOKEN`.
+    pub analytics_enabled: bool,
 }
 
 impl Default for Config {
@@ -248,6 +251,7 @@ impl Default for Config {
             device: DeviceConfig::default(),
             gestures: GestureConfig::default(),
             start_with_windows: false,
+            analytics_enabled: true,
         }
     }
 }
@@ -266,7 +270,9 @@ mod tests {
         let legacy = "[default_profile]\nname = 'Default'\nmatch_processes = []\n[default_profile.buttons.back]\nkind = 'Disabled'\n";
         let mut config: Config = toml::from_str(legacy).unwrap();
         assert_eq!(config.default_profile.buttons.back, Action::Disabled);
+        assert!(config.analytics_enabled);
         assert!(config.default_profile.buttons.controls.is_empty());
+        config.analytics_enabled = false;
         config.default_profile.buttons.controls.insert(
             "00ed".into(),
             Action::key(&[Modifier::Ctrl], vk::letter(b'C')),

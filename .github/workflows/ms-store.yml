@@ -34,6 +34,9 @@ jobs:
         run: cargo test --locked
 
       - name: Build and inspect Store package
+        env:
+          MUSHAK_POSTHOG_TOKEN: ${{ secrets.MUSHAK_POSTHOG_TOKEN }}
+          MUSHAK_POSTHOG_HOST: ${{ vars.MUSHAK_POSTHOG_HOST }}
         shell: pwsh
         run: ./packaging/msix/build-msix.ps1
 

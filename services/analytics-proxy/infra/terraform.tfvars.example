@@ -1,0 +1,7 @@
+account_id         = "REPLACE_WITH_CLOUDFLARE_ACCOUNT_ID"
+zone_name          = "divyang.dev"
+hostname           = "t.divyang.dev"
+script_name        = "divyang-analytics-proxy"
+posthog_api_host   = "eu.i.posthog.com"
+posthog_asset_host = "eu-assets.i.posthog.com"
+strip_client_ip    = true

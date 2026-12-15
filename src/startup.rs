@@ -78,7 +78,7 @@ pub fn set(enabled: bool) -> Result<()> {
 /// identity). Unpackaged, `GetCurrentPackageFullName` returns
 /// `APPMODEL_ERROR_NO_PACKAGE`; packaged, a zero-length buffer yields
 /// `ERROR_INSUFFICIENT_BUFFER`.
-fn is_packaged() -> bool {
+pub(crate) fn is_packaged() -> bool {
     let mut len: u32 = 0;
     let rc: WIN32_ERROR = unsafe { GetCurrentPackageFullName(&mut len, PWSTR::null()) };
     rc == ERROR_INSUFFICIENT_BUFFER

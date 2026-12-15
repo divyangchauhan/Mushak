@@ -1,6 +1,7 @@
 // No console window in release; keep one in debug for convenience.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod analytics;
 mod config;
 mod conflicts;
 mod gestures;

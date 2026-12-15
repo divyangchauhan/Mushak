@@ -113,6 +113,8 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     app.section = super::Section::Buttons;
                 }
             });
+        ui.element().width(grow!()).height(fixed!(18.0)).empty();
+        privacy_section(ui, app);
         return;
     }
 
@@ -323,6 +325,8 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     });
             });
     }
+    ui.element().width(grow!()).height(fixed!(18.0)).empty();
+    privacy_section(ui, app);
     if toggle {
         app.hidpp_expanded = true;
     }
@@ -483,6 +487,31 @@ fn feature_details(ui: &mut Ui2, app: &mut App) {
                     });
                 }
             });
+    }
+}
+
+/// Anonymous usage analytics toggle (shown even when the mouse is disconnected).
+fn privacy_section(ui: &mut Ui2, app: &mut App) {
+    let pal = app.pal;
+    let enabled = app.draft.analytics_enabled;
+    let desc = if crate::analytics::is_configured() {
+        "Send one anonymous ping per day (version, channel, Windows release, and mouse model) to measure daily, weekly, and monthly active usage. No personal data or persistent IDs."
+    } else {
+        "Disabled in this build (no analytics token configured). Official releases send one anonymous daily ping with no personal data or persistent IDs."
+    };
+
+    widgets::eyebrow(ui, &pal, "Privacy");
+    ui.element().width(grow!()).height(fixed!(10.0)).empty();
+    if super::scroll::switch_row(
+        ui,
+        app,
+        "sw_analytics",
+        "Anonymous usage statistics",
+        desc,
+        enabled,
+    ) {
+        app.draft.analytics_enabled = !enabled;
+        app.commit_config();
     }
 }
 
