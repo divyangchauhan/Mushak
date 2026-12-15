@@ -48,13 +48,12 @@ export default {
       }
     }
 
+    const hasBody = request.method !== "GET" && request.method !== "HEAD";
     const upstream = new Request(`https://${targetHost}${pathname}${search}`, {
       method: request.method,
       headers,
-      body:
-        request.method === "GET" || request.method === "HEAD"
-          ? undefined
-          : request.body,
+      body: hasBody ? request.body : undefined,
+      ...(hasBody ? { duplex: "half" } : {}),
       redirect: "follow",
     });
 
