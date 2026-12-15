@@ -106,4 +106,4 @@ app tile icon.
 - Privacy URL: <https://github.com/divyangchauhan/Mushak/blob/main/PRIVACY.md>
 - Copyright: Copyright 2026 Divyang Chauhan
 - License: MIT, <https://github.com/divyangchauhan/Mushak/blob/main/LICENSE>
-- What's new: Open Mouse controls and select the scroll wheel to change scrolling or assign its middle click. Other mouse buttons open their own action and keyboard shortcut editors. In compact windows, Save and Cancel stay within reach while you switch tabs or record a shortcut. Compatible mice show their supported pointer speeds.
+- What's new: Mouse battery levels now display at the precision each mouse reports, showing discrete battery levels instead of invented percentages on older models. Added privacy-preserving daily usage statistics (no personal data or persistent IDs), which can be turned off anytime under Device -> Privacy.

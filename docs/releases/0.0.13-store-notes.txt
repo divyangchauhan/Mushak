@@ -1,0 +1,1 @@
+Mouse battery levels now display at the precision each mouse reports, showing discrete battery levels instead of invented percentages on older models. Added privacy-preserving daily usage statistics (no personal data or persistent IDs), which can be turned off anytime under Device -> Privacy.
