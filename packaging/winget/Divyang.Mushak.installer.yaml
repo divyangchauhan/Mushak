@@ -1,14 +1,14 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
 
 PackageIdentifier: Divyang.Mushak
-PackageVersion: 0.0.13
+PackageVersion: 0.0.14
 InstallerType: portable
 # Registers a "mushak" alias on PATH so it can also be launched from a terminal.
 Commands:
   - mushak
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/divyangchauhan/Mushak/releases/download/v0.0.13/mushak.exe
-    InstallerSha256: 6516F85B33B8D6EC37D247B578AFF7A937973D0031EC15E06A919ECA62C42B6D
+    InstallerUrl: https://github.com/divyangchauhan/Mushak/releases/download/v0.0.14/mushak.exe
+    InstallerSha256: 41F90FAA577E8A3548B29DA29E3C99908A91432E0B826757BD5D4C3B5F15B255
 ManifestType: installer
 ManifestVersion: 1.12.0

@@ -1,12 +1,12 @@
 {
-  "version": "0.0.13",
+  "version": "0.0.14",
   "description": "Native Windows customization for Logitech HID++ mice with visual MX Master button configuration and experimental MX family support.",
   "homepage": "https://github.com/divyangchauhan/Mushak",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/divyangchauhan/Mushak/releases/download/v0.0.13/mushak.exe#/mushak.exe",
-      "hash": "6516f85b33b8d6ec37d247b578aff7a937973d0031ec15e06a919eca62c42b6d"
+      "url": "https://github.com/divyangchauhan/Mushak/releases/download/v0.0.14/mushak.exe#/mushak.exe",
+      "hash": "41f90faa577e8a3548b29da29e3c99908a91432e0b826757bd5d4c3b5f15b255"
     }
   },
   "bin": "mushak.exe",
