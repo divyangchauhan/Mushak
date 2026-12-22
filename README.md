@@ -5,8 +5,8 @@ It discovers the connected mouse and shows the settings that mouse can use.
 
 - Binary ~3.5 MB, idle RAM ~1.5 MB (the settings window uses ~170 MB, but only while it is open).
 - Button remapping via a low-level mouse hook (works even without HID++).
-- HID++ 2.0 device control: SmartShift, DPI, hi-res/invert scrolling, battery,
-  firmware, and software thumb-button gestures.
+- HID++ 2.0 settings for SmartShift, scroll speed, smooth scrolling, direction
+  and DPI, plus battery status, firmware details and thumb-button gestures.
 - Per-application profiles, system tray, start-with-Windows.
 
 ## Requirements
@@ -141,7 +141,7 @@ Settings has four sections.
   in the selected profile. You can also pass the button through or disable it.
   Click the scroll wheel on the diagram or choose it from the list to open its editor.
   **Scrolling** has the settings the connected mouse reports, including wheel mode,
-  flick sensitivity, direction, high-resolution scrolling and the accidental-nudge threshold.
+  flick sensitivity, direction, scroll style, speed and the accidental-nudge threshold.
   These apply across profiles. **Middle click** sets what pressing the wheel does for the
   selected profile. Save applies edits from both tabs together.
 - **Gestures** — actions for tap / swipe up / down / left / right of the thumb
@@ -190,6 +190,30 @@ writes `config.toml` (the resident watches it and re-applies within ~1 s), and
 the resident publishes live device status to `status.json` (the settings window
 reads it for the Device tab).
 
+### Vertical scrolling
+
+Open **Mouse controls**, select the wheel and choose **Scrolling**. The
+settings apply to all profiles on mice with HID++ feature `0x2121`.
+
+- **Standard** sends whole notches. At 50% speed the mouse sends them straight
+  to Windows. Other speeds use Mushak to scale the distance.
+- **Smooth** spreads movement over time in Chrome, Edge, Firefox and Internet
+  Explorer. Other apps receive whole notches. On wheels with a ratchet sensor,
+  Mushak uses standard reports for clicks and high resolution for free-spin.
+- **High-res** sends small increments directly to apps. Use **Ignore accidental
+  nudges** to filter small movements at the start of a scroll or on reversal.
+  Set it to Off if you want every increment, even after a long pause.
+
+New configurations start in Smooth. Existing `hires_scroll` settings map to
+High-res when on and Standard when off. Scroll speed defaults to 50%, or 1x.
+The ends of the slider give 0.1x and 10x. Flick sensitivity controls how
+easily SmartShift releases the wheel. The saved threshold stays in device units.
+
+Pausing Mushak or focusing a protected window returns the wheel to Windows.
+While the Logi Options+ agent runs in your Windows session, Mushak leaves wheel
+and SmartShift settings to it. Quit the agent to let Mushak control the wheel.
+See the [wheel notes and replay](docs/vertical-wheel.md) for examples.
+
 ### Gestures
 
 The 2S has no usable hardware gesture feature for this purpose, so gestures are
@@ -207,10 +231,13 @@ the pointer can never freeze.
 
 ## Conflicts
 
-Do **not** run Logitech Options / Options+ / LogiOptionsMgr or G HUB at the same
-time — they hold the HID++ diverts and will fight Mushak over the device. Mushak
-detects these and shows a warning banner. Quit them for gestures / SmartShift /
-DPI to work reliably.
+When the Options+ agent is running in your Windows session, Mushak leaves
+scrolling and SmartShift to it. Otherwise both apps can send the same movement
+to Windows. Quit Options+ to use Mushak's wheel settings. Mushak checks for the
+agent every three seconds and resumes automatically.
+
+Logitech Options, Options+, LogiOptionsMgr and G HUB can also interfere with
+gestures, button mappings and DPI. Mushak shows a warning when it detects them.
 
 ### Diverts left behind by other software
 

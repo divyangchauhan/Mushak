@@ -27,8 +27,8 @@ Use Mushak to:
   shortcuts, media keys, or custom key combinations.
 - Choose ratchet, free-spin, or SmartShift wheel mode and adjust flick
   sensitivity.
-- Enable high-resolution scrolling, invert direction, and filter accidental
-  wheel movement.
+- Choose Standard, Smooth or High-res scrolling. Adjust the speed and direction
+  or filter small accidental movements in High-res.
 - Map the thumb button to a tap or four swipe directions.
 - Choose a DPI value reported by the mouse and read available battery,
   firmware, and connection information.
@@ -49,9 +49,8 @@ The app remembers the last mouse name after disconnection and restart, while
 showing it as disconnected. It shows "No device" until a mouse has connected.
 Internal touchpads and empty receivers do not count as connected mice.
 
-The resident process uses about 1.5 MB of memory on the tested system. Mushak is
-written in Rust and has no webview, telemetry, analytics, advertising, or remote
-service.
+Mushak stores your settings locally. It sends anonymous usage statistics at
+most once a day. You can turn them off under Device > Privacy.
 
 Do not run Logitech Options, Options+, or G HUB at the same time because they
 may compete for the same device controls. Mushak does not implement Flow,
@@ -61,13 +60,13 @@ Actions Ring, or haptic intensity controls.
 
 - Button remapping and reported extra mouse controls
 - Ratchet, free-spin, and SmartShift on compatible mice
-- High-resolution scrolling and direction control on compatible mice
+- Smooth browser scrolling, adjustable speed and direction on compatible mice
 - Thumb-button tap and swipe gestures where raw XY is available
 - Mouse-reported DPI choices and available live device information
 - Profiles that switch with the active application
 - Bluetooth, Unifying, Bolt, compatible receivers, and supported wired USB
 - Last mouse name retained with disconnected status
-- Local configuration with no data collection
+- Local settings and a switch for anonymous usage statistics
 
 ## Search terms
 
@@ -106,4 +105,4 @@ app tile icon.
 - Privacy URL: <https://github.com/divyangchauhan/Mushak/blob/main/PRIVACY.md>
 - Copyright: Copyright 2026 Divyang Chauhan
 - License: MIT, <https://github.com/divyangchauhan/Mushak/blob/main/LICENSE>
-- What's new: Mouse battery levels now display at the precision each mouse reports, showing discrete battery levels instead of invented percentages on older models. Added privacy-preserving daily usage statistics (no personal data or persistent IDs), which can be turned off anytime under Device -> Privacy.
+- What's new: Choose Standard, Smooth or High-res scrolling and adjust the speed on supported mice. Smooth spreads wheel movement over time in Chrome, Edge and Firefox. Other apps receive whole steps. Upgrading keeps your previous scroll style. To try Smooth, open Mouse controls, select the wheel, choose Scrolling > Smooth and save.

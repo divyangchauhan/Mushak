@@ -11,7 +11,7 @@ use crate::hidpp::device::{DeviceCommand, DeviceStatus};
 use crate::profiles;
 use arc_swap::ArcSwap;
 use crossbeam_channel::Sender;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 static CONFIG: OnceLock<ArcSwap<Config>> = OnceLock::new();
@@ -22,6 +22,9 @@ static PAUSED: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_REQUIRES_NATIVE_WHEEL: AtomicBool = AtomicBool::new(false);
 static WHEEL_INJECTION_FAILED: AtomicBool = AtomicBool::new(false);
 static WHEEL_NATIVE_FALLBACK: AtomicBool = AtomicBool::new(false);
+static OPTIONS_WHEEL_OWNER: AtomicBool = AtomicBool::new(false);
+static WHEEL_GENERATION: AtomicU64 = AtomicU64::new(0);
+static WHEEL_BROWSER: AtomicBool = AtomicBool::new(false);
 static INJECT_TX: OnceLock<Sender<Action>> = OnceLock::new();
 static DEVICE_STATUS: OnceLock<ArcSwap<DeviceStatus>> = OnceLock::new();
 static DEVICE_TX: OnceLock<Sender<DeviceCommand>> = OnceLock::new();
@@ -72,8 +75,15 @@ pub fn set_active_map(map: ButtonMap) {
 /// Recompute the active mapping from the current config + foreground process.
 /// Called on foreground-window changes and on config edits.
 pub fn reevaluate_active_profile() {
+    cancel_wheel_motion();
     let cfg = config();
     let process = profiles::foreground_process_name();
+    WHEEL_BROWSER.store(
+        process
+            .as_deref()
+            .is_some_and(|exe| crate::wheel_math::smooth_browser(&exe.to_ascii_lowercase())),
+        Ordering::Release,
+    );
     let profile = cfg.profile_for(process.as_deref());
     let map = profile.buttons.clone();
     let name = ACTIVE_PROFILE_NAME.get_or_init(|| ArcSwap::from_pointee(profile.name.clone()));
@@ -109,7 +119,47 @@ pub fn reevaluate_active_profile() {
 }
 
 pub fn wheel_native_fallback() -> bool {
-    WHEEL_NATIVE_FALLBACK.load(Ordering::Relaxed)
+    is_paused() || WHEEL_NATIVE_FALLBACK.load(Ordering::Relaxed)
+}
+
+/// Generations also distinguish a return to the same window after a click
+/// or a brief focus change. No locking or HID requests on the hook thread.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WheelTarget {
+    pub generation: u64,
+    pub window: isize,
+    pub browser: bool,
+}
+
+pub(crate) fn cancel_wheel_motion() {
+    WHEEL_GENERATION.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn wheel_target() -> Option<WheelTarget> {
+    let generation = WHEEL_GENERATION.load(Ordering::Acquire);
+    if options_owns_wheel() || wheel_native_fallback() || crate::hook::click_blocks_scroll() {
+        return None;
+    }
+    // Check the actual window too. The asynchronous foreground hook can
+    // arrive after a timer fires, or skip windows owned by this process.
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    Some(WheelTarget {
+        generation,
+        window: hwnd.0 as isize,
+        browser: WHEEL_BROWSER.load(Ordering::Acquire),
+    })
+}
+
+pub(crate) fn options_owns_wheel() -> bool {
+    OPTIONS_WHEEL_OWNER.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_options_wheel_owner(running: bool) {
+    if OPTIONS_WHEEL_OWNER.swap(running, Ordering::AcqRel) != running {
+        cancel_wheel_motion();
+        tracing::info!("Options+ agent owns wheel: {running}");
+        device_command(DeviceCommand::WheelOwnerChanged);
+    }
 }
 
 fn refresh_wheel_fallback() {
@@ -118,6 +168,7 @@ fn refresh_wheel_fallback() {
         WHEEL_INJECTION_FAILED.load(Ordering::Relaxed),
     );
     if WHEEL_NATIVE_FALLBACK.swap(fallback, Ordering::Relaxed) != fallback {
+        cancel_wheel_motion();
         tracing::info!(
             "wheel input switched to {} for foreground integrity",
             if fallback {
@@ -149,6 +200,8 @@ pub fn is_paused() -> bool {
 
 pub fn set_paused(paused: bool) {
     PAUSED.store(paused, Ordering::Relaxed);
+    cancel_wheel_motion();
+    device_command(DeviceCommand::ApplyWheelMode);
     device_command(DeviceCommand::ApplyControlDiverts);
     tracing::info!("remapping {}", if paused { "paused" } else { "resumed" });
 }

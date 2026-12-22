@@ -69,7 +69,7 @@ type TestResponder = dyn FnMut(&[u8]) -> Result<Report> + Send;
 #[cfg(test)]
 struct TestIo {
     respond: Box<TestResponder>,
-    pending: Option<Report>,
+    pending: std::collections::VecDeque<Report>,
 }
 
 fn classify(bus: BusType, pid: u16, product: &str) -> ConnectionKind {
@@ -187,12 +187,20 @@ impl HidppTransport {
         Self {
             device: TransportIo::Test(std::sync::Mutex::new(TestIo {
                 respond: Box::new(respond),
-                pending: None,
+                pending: Default::default(),
             })),
             kind,
             product: None,
         }
     }
+    #[cfg(test)]
+    pub(crate) fn queue_event(&self, event: Report) {
+        let TransportIo::Test(io) = &self.device else {
+            panic!("expected test transport")
+        };
+        io.lock().unwrap().pending.push_back(event);
+    }
+
     pub fn candidates() -> Result<Vec<Candidate>> {
         let api = HidApi::new().context("initializing hidapi")?;
         let mut candidates = Vec::new();
@@ -252,7 +260,8 @@ impl HidppTransport {
             #[cfg(test)]
             TransportIo::Test(io) => {
                 let mut io = io.lock().unwrap();
-                io.pending = Some((io.respond)(bytes)?);
+                let reply = (io.respond)(bytes)?;
+                io.pending.push_back(reply);
                 bytes.len()
             }
         };
@@ -269,7 +278,7 @@ impl HidppTransport {
                 .read_timeout(&mut buf, timeout_ms)
                 .context("HID read")?,
             #[cfg(test)]
-            TransportIo::Test(io) => return Ok(io.lock().unwrap().pending.take()),
+            TransportIo::Test(io) => return Ok(io.lock().unwrap().pending.pop_front()),
         };
         if n == 0 {
             return Ok(None);

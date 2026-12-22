@@ -54,7 +54,7 @@ impl Device {
 
         let (wheel_mode, auto_disengage) = match mode {
             SmartShiftMode::AlwaysRatchet => (WHEEL_RATCHET, 255),
-            SmartShiftMode::AlwaysFreespin => (WHEEL_FREESPIN, 1),
+            SmartShiftMode::AlwaysFreespin => (WHEEL_FREESPIN, 255),
             SmartShiftMode::SmartShift => (
                 WHEEL_RATCHET,
                 threshold.clamp(1, self.capabilities.smartshift_max_threshold.max(1)),

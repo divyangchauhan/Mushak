@@ -41,6 +41,7 @@ pub fn run() {
     let inject_tx = injector::spawn();
     state::set_inject_tx(inject_tx);
     state::init(cfg);
+    state::set_options_wheel_owner(crate::conflicts::options_agent_running());
 
     hook::spawn();
     let (device_tx, device_thread) = hidpp::device::spawn();
@@ -64,6 +65,7 @@ pub fn run() {
     let mut settings_child: Option<Child> = None;
     let mut last_status = Instant::now();
     let mut last_cfg_check = Instant::now();
+    let mut last_agent_check = Instant::now();
     let mut analytics = AnalyticsScheduler::new();
     let mut quit = false;
 
@@ -100,6 +102,11 @@ pub fn run() {
             last_status = Instant::now() - Duration::from_secs(1);
         }
         update_tray_battery(&tray);
+
+        if last_agent_check.elapsed() >= Duration::from_secs(3) {
+            state::set_options_wheel_owner(crate::conflicts::options_agent_running());
+            last_agent_check = Instant::now();
+        }
 
         if last_status.elapsed() >= Duration::from_secs(1) {
             statusfile::write(&SharedStatus {
@@ -148,6 +155,7 @@ pub fn run() {
     }
 
     tracing::info!("Mushak resident stopping");
+    state::cancel_wheel_motion();
     hook::request_stop();
     hidpp::device::request_stop();
     state::device_command(DeviceCommand::Shutdown);

@@ -151,15 +151,39 @@ impl Default for SmartShiftMode {
     }
 }
 
-/// Device-side settings applied over HID++ on launch / reconnect.
+/// How the vertical wheel reports movement to Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScrollMode {
+    Standard,
+    Smooth,
+    HighResolution,
+}
+
+fn read_scroll_mode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<ScrollMode, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Setting {
+        Mode(ScrollMode),
+        LegacyHires(bool),
+    }
+    Ok(match Setting::deserialize(de)? {
+        Setting::Mode(mode) => mode,
+        Setting::LegacyHires(true) => ScrollMode::HighResolution,
+        Setting::LegacyHires(false) => ScrollMode::Standard,
+    })
+}
+
+/// Device settings applied on launch and reconnect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceConfig {
     pub smartshift: SmartShiftMode,
     /// Auto-disengage threshold, bounded by the SmartShift implementation.
     pub smartshift_threshold: u8,
-    /// High-resolution (smooth) scrolling on/off.
-    pub hires_scroll: bool,
+    #[serde(alias = "hires_scroll", deserialize_with = "read_scroll_mode")]
+    pub scroll_mode: ScrollMode,
+    /// Logarithmic speed slider. 50 is the physical wheel distance.
+    pub scroll_speed: u8,
     /// Invert vertical scroll direction.
     pub invert_scroll: bool,
     /// Resolution in DPI (validated against the device's supported list).
@@ -170,9 +194,7 @@ pub struct DeviceConfig {
     /// back until it adds up; once scrolling starts it runs freely until the
     /// wheel goes still, so a real scroll is never clipped.
     ///
-    /// 0 disables the deadzone. Only applies while `hires_scroll` is on — that
-    /// is the only mode where the wheel reports to us rather than straight to
-    /// Windows.
+    /// 0 disables the deadzone. Only the direct HighResolution mode uses it.
     pub scroll_deadzone: u8,
 }
 
@@ -181,7 +203,8 @@ impl Default for DeviceConfig {
         DeviceConfig {
             smartshift: SmartShiftMode::SmartShift,
             smartshift_threshold: 10,
-            hires_scroll: true,
+            scroll_mode: ScrollMode::Smooth,
+            scroll_speed: 50,
             invert_scroll: false,
             dpi: 1000,
             // Preserve the existing default. The UI bounds it by wheel resolution.
@@ -265,6 +288,28 @@ pub fn app_dir() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_wheel_settings_keep_their_mode_and_device_units() {
+        for (old, mode) in [
+            (true, ScrollMode::HighResolution),
+            (false, ScrollMode::Standard),
+        ] {
+            let text = format!(
+                "[device]\nhires_scroll = {old}\nsmartshift_threshold = 14\nscroll_deadzone = 2\n"
+            );
+            let mut cfg: Config = toml::from_str(&text).unwrap();
+            assert_eq!(cfg.device.scroll_mode, mode);
+            assert_eq!(cfg.device.scroll_speed, 50);
+            assert_eq!(cfg.device.smartshift_threshold, 14);
+            assert_eq!(cfg.device.scroll_deadzone, 2);
+            cfg.device.scroll_mode = ScrollMode::Smooth;
+            cfg.device.scroll_speed = 72;
+            let saved = toml::to_string(&cfg).unwrap();
+            assert_eq!(toml::from_str::<Config>(&saved).unwrap(), cfg);
+        }
+    }
+
     #[test]
     fn legacy_configs_load_and_extra_button_mappings_round_trip() {
         let legacy = "[default_profile]\nname = 'Default'\nmatch_processes = []\n[default_profile.buttons.back]\nkind = 'Disabled'\n";

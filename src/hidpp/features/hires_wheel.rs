@@ -3,122 +3,71 @@
 //! function 0 getWheelCapability -> multiplier, flags
 //! function 1 getMode -> mode byte
 //! function 2 setMode <- mode byte
-//! event 0    wheelMovement: periods byte, then int16 BE delta
+//! function 3 getRatchetSwitch -> bit 0 set when ratcheted
+//! event 0    wheelMovement: resolution and period, then int16 BE delta
+//! event 1    ratchetSwitch: same layout as function 3
 //!
 //! mode bits: 0x01 target (divert to HID++), 0x02 high-resolution, 0x04 invert.
 //!
-//! # Why high-resolution means diverting
-//!
-//! Turning on bit 0x02 alone makes the wheel report `multiplier` increments per
-//! detent (8 on the MX Master 2S) straight to Windows on the ordinary mouse
-//! interface. Windows is never told the resolution changed — that is negotiated
-//! through the HID Resolution Multiplier in the report descriptor, which
-//! Logitech's own driver drives and we do not — so it reads all 8 increments as
-//! 8 whole notches and scrolling comes out 8x too fast and jittery.
-//!
-//! So high-resolution also sets the target bit, which routes wheel movement to
-//! us as HID++ events instead of to Windows. We scale them back to Windows'
-//! units and re-inject, which is what makes the scroll smooth rather than fast.
-//! The cost is that while diverted the wheel sends *nothing* to Windows on its
-//! own: if this process dies without restoring the mode, scrolling stops until
-//! the mouse power-cycles. `restore_wheel` exists for that reason and is called
-//! on shutdown alongside the control diverts.
+//! High resolution requires diversion. Otherwise Windows can treat each of
+//! the eight increments on an MX Master 2S as a whole notch. While diverted,
+//! the mouse sends no native wheel input. Restore it before leaving.
 
-use crate::hidpp::device::Device;
-use crate::injector;
-use crate::state;
+mod output;
+
+use crate::config::{DeviceConfig, ScrollMode};
+use crate::hidpp::{device::Device, protocol::Report};
+use crate::{state, wheel_math};
 use anyhow::{anyhow, Result};
-use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use output::{Output, Settings};
+use std::cell::{Cell, RefCell};
+use std::num::NonZeroU8;
 
 const MODE_TARGET: u8 = 0x01;
 const MODE_HIRES: u8 = 0x02;
 const MODE_INVERT: u8 = 0x04;
+const MODE_MASK: u8 = MODE_TARGET | MODE_HIRES | MODE_INVERT;
 
-/// One wheel notch, in Windows' wheel units.
-const WHEEL_DELTA: i32 = 120;
+#[derive(Default)]
+pub(crate) struct Wheel {
+    pub has_ratchet: bool,
+    mode: Cell<Option<u8>>,
+    pending_ratchet: Cell<Option<bool>>,
+    output: RefCell<Option<Output>>,
+}
 
-/// Left-over hi-res units not yet worth a whole Windows unit. Keeping the
-/// remainder is what stops slow scrolling from being quantised away.
-static REMAINDER: AtomicI32 = AtomicI32::new(0);
-
-/// After this long with no wheel report, the next movement has to clear the
-/// deadzone again. Long enough that it never interrupts a real scroll, short
-/// enough that a nudge a moment later is still treated as a nudge.
-const IDLE: Duration = Duration::from_millis(300);
-
-/// Wheel movement held back so far, waiting to clear the deadzone. During a
-/// scroll this holds movement *against* the current direction, so a settling
-/// twitch accumulates here instead of being emitted.
-static PENDING: AtomicI32 = AtomicI32::new(0);
-/// The direction the current gesture is scrolling in: `0` before it has cleared
-/// the deadzone, then `-1` or `+1`. Movement continuing this way passes straight
-/// through; movement against it has to clear the deadzone first.
-static DIRECTION: AtomicI32 = AtomicI32::new(0);
-/// When the last wheel report arrived.
-static LAST_EVENT: Mutex<Option<Instant>> = Mutex::new(None);
-
-/// One step of the deadzone, as a pure decision so it can be tested without a
-/// mouse. Returns `(movement to emit, new pending, new direction)`.
-///
-/// `dir` is the direction the current gesture is already scrolling in: `0`
-/// before it has cleared the deadzone, then `-1` or `+1`. The deadzone guards
-/// two moments: the *start* of a scroll, and a *reversal* partway through.
-///
-/// Movement continuing in the established direction always passes straight
-/// through, so a deliberate scroll is never clipped or slowed. Movement against
-/// it — or the very first movement of a gesture — has to clear the threshold
-/// before it counts. That is what swallows the small backward increment a
-/// free-spinning wheel emits as it coasts to a stop, which otherwise reaches
-/// Windows as a scroll a notch or two the other way. Held-back movement is not
-/// discarded: it rides out with the report that crosses the threshold, so a
-/// genuine reversal loses nothing.
-fn deadzone_step(delta: i32, deadzone: i32, pending: i32, dir: i32) -> (Option<i32>, i32, i32) {
-    if deadzone <= 0 {
-        // Filter off: forward everything, still tracking direction so turning
-        // the deadzone back on mid-scroll behaves.
-        return (
-            Some(delta),
-            0,
-            if delta != 0 { delta.signum() } else { dir },
-        );
+impl Wheel {
+    pub fn has_pending_switch(&self) -> bool {
+        self.pending_ratchet.get().is_some()
     }
-    if dir != 0 && delta.signum() == dir {
-        // Continuing the current scroll: never clipped, and any half-built
-        // reversal is abandoned — the wheel plainly kept going the same way.
-        return (Some(delta), 0, dir);
-    }
-    // Starting a scroll (dir == 0) or pushing against it: accumulate until the
-    // threshold is crossed. Summing rather than taking the largest means a
-    // finger rocking the wheel cancels itself out and never reaches it, which
-    // is exactly the motion we are trying to ignore.
-    let pending = pending + delta;
-    if pending.abs() >= deadzone {
-        (Some(pending), 0, pending.signum())
-    } else {
-        (None, pending, dir)
+
+    pub fn stop(&self) {
+        self.output.take();
+        self.pending_ratchet.set(None);
     }
 }
 
-/// Convert a hi-res `delta` to Windows wheel units, carrying the sub-unit
-/// remainder so a slow scroll is not quantised away. Returns `(out, new
-/// remainder)`. Pure so it can be tested without a mouse; `mult` is always > 0.
-///
-/// The remainder is dropped when the wheel reverses. The fraction left behind
-/// was accumulating toward one more unit the *other* way; bleeding it into the
-/// new direction would shave a hair off the first step back, and — at a unit
-/// boundary — could even flip that step's rounding. A reversal is the one time
-/// the carry is stale, so it starts fresh.
-fn scale_step(delta: i32, mult: i32, remainder: i32) -> (i32, i32) {
-    // Opposite signs mean the wheel just changed direction.
-    let remainder = if remainder.signum() * delta.signum() < 0 {
-        0
-    } else {
-        remainder
-    };
-    let scaled = delta * WHEEL_DELTA + remainder;
-    (scaled / mult, scaled % mult)
+fn requested_mode(settings: Settings, native: bool, ratcheted: bool) -> u8 {
+    if native {
+        return wheel_math::wheel_mode(false, false, false, settings.invert);
+    }
+    match settings.mode {
+        ScrollMode::HighResolution => MODE_TARGET | MODE_HIRES,
+        ScrollMode::Standard | ScrollMode::Smooth => wheel_math::wheel_mode(
+            settings.speed != 50,
+            settings.mode == ScrollMode::Smooth,
+            ratcheted,
+            settings.invert,
+        ),
+    }
+}
+
+fn movement(rep: &Report) -> Option<(bool, i16)> {
+    if rep.function() != 0 || rep.raw.len() < 7 {
+        return None;
+    }
+    let count = i16::from_be_bytes([rep.param(1), rep.param(2)]);
+    (count != 0).then_some((rep.param(0) & wheel_math::HIGH_RESOLUTION != 0, count))
 }
 
 impl Device {
@@ -153,283 +102,156 @@ impl Device {
     fn set_wheel_mode(&self, mode: u8) -> Result<()> {
         let idx = self.hires_index()?;
         self.request(idx, 2, &[mode])?;
+        self.wheel.mode.set(Some(mode));
+        state::update_device_status(|s| s.hires_on = Some(mode & MODE_HIRES != 0));
         Ok(())
     }
 
-    /// Apply high-resolution + invert.
-    ///
-    /// High-resolution implies the target bit: see the module comment. Without
-    /// it, Windows misreads every increment as a whole notch.
-    pub(crate) fn apply_hires(&self, hires: bool, invert: bool) -> Result<()> {
-        if !self.capabilities.hires_scroll {
+    fn get_ratchet(&self) -> Result<bool> {
+        let rep = self.request(self.hires_index()?, 3, &[])?;
+        if rep.raw.len() < 5 {
+            return Err(anyhow!("truncated ratchet state"));
+        }
+        Ok(rep.param(0) & 1 != 0)
+    }
+
+    pub(crate) fn apply_wheel_mode(&self) {
+        if let Err(e) = self.configure_wheel(
+            &state::config().device,
+            state::wheel_native_fallback(),
+            state::options_owns_wheel(),
+        ) {
+            tracing::warn!("applying wheel mode failed: {e:#}");
+        }
+    }
+
+    pub(crate) fn configure_wheel(
+        &self,
+        config: &DeviceConfig,
+        native: bool,
+        other_owner: bool,
+    ) -> Result<()> {
+        if other_owner {
+            self.wheel.stop();
+            self.wheel.mode.set(None);
             return Ok(());
         }
-        if let Ok((mult, flags)) = self.get_wheel_capability() {
-            tracing::debug!("hires wheel capability: multiplier={mult} flags={flags:#04x}");
+        let Some(multiplier) = self.capabilities.wheel_multiplier.and_then(NonZeroU8::new) else {
+            return Ok(());
+        };
+        let settings = Settings::new(config, multiplier, self.capabilities.invert_scroll);
+        let current = match self.get_wheel_mode() {
+            Ok(current) => current,
+            // If the mode read failed while SendInput is blocked, still try
+            // to release an owned divert using the last acknowledged bits.
+            Err(error) if native => self.wheel.mode.get().ok_or(error)?,
+            Err(error) => return Err(error),
+        };
+        self.wheel.pending_ratchet.set(None);
+        let ratcheted = !native
+            && settings.mode == ScrollMode::Smooth
+            && self.wheel.has_ratchet
+            && self.get_ratchet().unwrap_or_else(|e| {
+                tracing::warn!("ratchet read failed, using standard resolution: {e:#}");
+                true
+            });
+        let mode = (current & !MODE_MASK) | requested_mode(settings, native, ratcheted);
+        if mode & MODE_TARGET != 0
+            && self.wheel.output.borrow().as_ref().map(|out| out.settings) != Some(settings)
+        {
+            // Have a consumer ready before a write can divert the first report.
+            let output = Output::start(settings)?;
+            self.wheel.output.replace(Some(output));
         }
-        let mut mode = 0u8;
-        if hires {
-            mode |= MODE_HIRES | MODE_TARGET;
+        if current != mode {
+            tracing::info!("wheel {:?}: {current:#04x} -> {mode:#04x}", settings.mode);
+            self.set_wheel_mode(mode)?;
+        } else {
+            self.wheel.mode.set(Some(mode));
         }
-        if invert {
-            mode |= MODE_INVERT;
+        if mode & MODE_TARGET == 0 {
+            self.wheel.stop();
         }
-        REMAINDER.store(0, Ordering::Relaxed);
-        tracing::info!(
-            "hires wheel -> mode={mode:#04x} (hires={hires} invert={invert} diverted={hires})"
-        );
-        self.set_wheel_mode(mode)
+        Ok(())
     }
 
-    /// Hand the wheel back to Windows. Called on shutdown: a wheel left
-    /// diverted reports to nobody once we are gone.
+    pub(crate) fn on_wheel_event(&self, rep: &Report) {
+        if rep.function() == 1 && self.wheel.has_ratchet && rep.raw.len() >= 5 {
+            // request_timeout can route events while awaiting an unrelated
+            // reply. Only the outer device loop may send the next command.
+            self.wheel.pending_ratchet.set(Some(rep.param(0) & 1 != 0));
+        } else if let Some((high, count)) = movement(rep) {
+            if let Some(output) = self.wheel.output.borrow().as_ref() {
+                output.report(high, count);
+            }
+        }
+    }
+
+    pub(crate) fn flush_ratchet(&self) -> Result<()> {
+        let Some(ratcheted) = self.wheel.pending_ratchet.take() else {
+            return Ok(());
+        };
+        let Some(mode) = self.wheel.mode.get() else {
+            return Ok(());
+        };
+        let Some(settings) = self.wheel.output.borrow().as_ref().map(|o| o.settings) else {
+            return Ok(());
+        };
+        if settings.mode != ScrollMode::Smooth
+            || state::wheel_native_fallback()
+            || state::options_owns_wheel()
+        {
+            return Ok(());
+        }
+        let next = (mode & !MODE_MASK) | requested_mode(settings, false, ratcheted);
+        if next != mode {
+            self.set_wheel_mode(next)?;
+        }
+        Ok(())
+    }
+
+    /// A diverted wheel stops reaching Windows once we exit. Restore the
+    /// configured direction in hardware when returning it to native input.
     pub(crate) fn restore_wheel(&self) {
-        if self.features.hires_wheel.is_none() {
+        self.wheel.stop();
+        if state::options_owns_wheel() || !self.capabilities.hires_scroll {
             return;
         }
-        // Keep invert, drop hi-res and the divert.
-        let invert = self.get_wheel_mode().unwrap_or(0) & MODE_INVERT;
-        match self.set_wheel_mode(invert) {
-            Ok(()) => tracing::info!("wheel restored to native reporting"),
-            Err(e) => tracing::warn!("restoring wheel failed: {e:#}"),
+        let current = self
+            .get_wheel_mode()
+            .ok()
+            .or(self.wheel.mode.get())
+            .unwrap_or(0);
+        let invert = state::config().device.invert_scroll && self.capabilities.invert_scroll;
+        let mode = (current & !MODE_MASK) | if invert { MODE_INVERT } else { 0 };
+        if let Err(e) = self.set_wheel_mode(mode) {
+            tracing::warn!("restoring wheel failed: {e:#}");
         }
-    }
-
-    /// Handle a diverted wheelMovement event: `periods`, then int16 BE delta in
-    /// hi-res increments.
-    pub(crate) fn on_wheel_event(&self, rep: &crate::hidpp::protocol::Report) {
-        // 0x2121 also raises event 1 (ratchetSwitch) when the wheel changes
-        // between ratchet and freespin; only event 0 carries movement.
-        if rep.function() != 0 {
-            tracing::debug!("wheel ratchet event: {}", crate::logging::hex(&rep.raw));
-            return;
-        }
-        if crate::hook::click_blocks_scroll() {
-            // Discard click movement instead of carrying it into the next scroll.
-            PENDING.store(0, Ordering::Relaxed);
-            DIRECTION.store(0, Ordering::Relaxed);
-            REMAINDER.store(0, Ordering::Relaxed);
-            *LAST_EVENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return;
-        }
-        let delta = (((rep.param(1) as u16) << 8) | rep.param(2) as u16) as i16 as i32;
-        if delta == 0 {
-            return;
-        }
-        let Some(mult) = self.capabilities.wheel_multiplier.filter(|m| *m > 0) else {
-            return;
-        };
-        let mult = i32::from(mult);
-
-        let Some(delta) = self.pass_deadzone(delta) else {
-            return;
-        };
-
-        // hi-res increments -> Windows units, carrying the remainder so slow
-        // scrolls are not rounded to nothing.
-        let (out, remainder) = scale_step(delta, mult, REMAINDER.load(Ordering::Relaxed));
-        REMAINDER.store(remainder, Ordering::Relaxed);
-
-        tracing::trace!("wheel event: delta={delta} -> {out} (mult={mult})");
-        injector::wheel(out);
-    }
-
-    /// Filter out the wheel twitching under a resting finger.
-    ///
-    /// Returns the movement to scroll with, or `None` to swallow it. Owns the
-    /// timing and shared state; the actual decision is [`deadzone_step`].
-    fn pass_deadzone(&self, delta: i32) -> Option<i32> {
-        let deadzone = state::config().device.scroll_deadzone as i32;
-
-        let now = Instant::now();
-        let idle = {
-            let mut last = LAST_EVENT.lock().unwrap_or_else(|e| e.into_inner());
-            let idle = last.is_none_or(|t| now.duration_since(t) >= IDLE);
-            *last = Some(now);
-            idle
-        };
-        if idle {
-            // A fresh gesture: make it prove itself again.
-            DIRECTION.store(0, Ordering::Relaxed);
-            PENDING.store(0, Ordering::Relaxed);
-            REMAINDER.store(0, Ordering::Relaxed);
-        }
-
-        let (emit, pending, dir) = deadzone_step(
-            delta,
-            deadzone,
-            PENDING.load(Ordering::Relaxed),
-            DIRECTION.load(Ordering::Relaxed),
-        );
-        PENDING.store(pending, Ordering::Relaxed);
-        DIRECTION.store(dir, Ordering::Relaxed);
-        if emit.is_none() {
-            tracing::trace!("wheel deadzone: held {pending}/{deadzone}");
-        }
-        emit
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::deadzone_step;
-
-    /// The wheel reports 8 increments per detent on the MX Master 2S.
-    const DETENT: i32 = 8;
-    const DEADZONE: i32 = 4;
-
-    /// Not yet scrolling.
-    const IDLE: i32 = 0;
+    use super::*;
 
     #[test]
-    fn a_deliberate_detent_scrolls_immediately() {
-        let (emit, pending, dir) = deadzone_step(DETENT, DEADZONE, 0, IDLE);
-        assert_eq!(emit, Some(DETENT), "a full detent must not be held back");
-        assert_eq!(pending, 0);
-        assert_eq!(dir, 1, "now scrolling down");
-    }
-
-    #[test]
-    fn a_nudge_below_the_threshold_is_swallowed() {
-        let (emit, pending, dir) = deadzone_step(2, DEADZONE, 0, IDLE);
-        assert_eq!(emit, None);
-        assert_eq!(pending, 2, "held, not discarded");
-        assert_eq!(dir, IDLE, "not scrolling yet");
-    }
-
-    #[test]
-    fn nudges_that_add_up_release_everything_held() {
-        let (emit, pending, _) = deadzone_step(2, DEADZONE, 0, IDLE);
-        assert_eq!(emit, None);
-        // Second nudge crosses the threshold: both must come out, or slow
-        // scrolling would silently lose movement.
-        let (emit, pending, dir) = deadzone_step(2, DEADZONE, pending, IDLE);
-        assert_eq!(emit, Some(4));
-        assert_eq!(pending, 0);
-        assert_eq!(dir, 1);
-    }
-
-    #[test]
-    fn rocking_back_and_forth_never_scrolls() {
-        // A finger resting on the wheel: it drifts one way, then back.
-        let mut pending = 0;
-        for delta in [1, 1, -1, -2, 1, -1, 1] {
-            let (emit, p, dir) = deadzone_step(delta, DEADZONE, pending, IDLE);
+    fn decode_resolution_and_signed_big_endian_counts_only_from_movement() {
+        for (flags, hi, lo, expected) in [
+            (0x01, 0, 1, Some((false, 1))),
+            (0x12, 0xff, 0xf8, Some((true, -8))),
+            (0x1f, 1, 2, Some((true, 258))),
+            (0x11, 0x80, 0, Some((true, i16::MIN))),
+            (0x11, 0, 0, None),
+        ] {
             assert_eq!(
-                emit, None,
-                "{delta} from pending {pending} should not scroll"
+                movement(&Report::new(&[0x11, 0xff, 14, 0, flags, hi, lo])),
+                expected
             );
-            assert_eq!(dir, IDLE);
-            pending = p;
         }
-    }
-
-    #[test]
-    fn once_scrolling_the_smallest_forward_movement_passes() {
-        let (emit, _, dir) = deadzone_step(1, DEADZONE, 0, 1);
-        assert_eq!(emit, Some(1), "a scroll in progress must not be clipped");
-        assert_eq!(dir, 1);
-    }
-
-    #[test]
-    fn negative_movement_crosses_the_threshold_too() {
-        let (emit, _, dir) = deadzone_step(-DETENT, DEADZONE, 0, IDLE);
+        assert_eq!(movement(&Report::new(&[0x11, 0xff, 14, 0, 1, 2])), None);
         assert_eq!(
-            emit,
-            Some(-DETENT),
-            "scrolling up must work like scrolling down"
+            movement(&Report::new(&[0x11, 0xff, 14, 0x10, 1, 0, 1])),
+            None
         );
-        assert_eq!(dir, -1);
-    }
-
-    #[test]
-    fn a_zero_deadzone_disables_the_filter() {
-        let (emit, _, dir) = deadzone_step(1, 0, 0, IDLE);
-        assert_eq!(emit, Some(1));
-        assert_eq!(dir, 1);
-    }
-
-    /// The bug this guards against: a free-spinning wheel coasting to a stop
-    /// emits a small backward increment. While scrolling down it must not reach
-    /// Windows as an upward scroll.
-    #[test]
-    fn a_backward_twitch_while_scrolling_is_swallowed() {
-        // Scrolling down (dir = +1); the wheel settles back one increment.
-        let (emit, pending, dir) = deadzone_step(-1, DEADZONE, 0, 1);
-        assert_eq!(emit, None, "a settling twitch must not scroll backward");
-        assert_eq!(pending, -1, "held against the current direction");
-        assert_eq!(dir, 1, "still a downward scroll");
-    }
-
-    #[test]
-    fn several_backward_twitches_still_do_not_reverse() {
-        // Even a few increments of coast-back stay under the threshold.
-        let mut pending = 0;
-        for _ in 0..3 {
-            let (emit, p, dir) = deadzone_step(-1, DEADZONE, pending, 1);
-            assert_eq!(emit, None);
-            assert_eq!(dir, 1);
-            pending = p;
-        }
-        assert_eq!(pending, -3);
-    }
-
-    #[test]
-    fn a_deliberate_reversal_is_honored() {
-        // Genuinely scrolling back up: once the backward movement clears the
-        // deadzone it comes through and the direction flips.
-        let (emit, _, dir) = deadzone_step(-DEADZONE, DEADZONE, 0, 1);
-        assert_eq!(emit, Some(-DEADZONE), "a real reversal must get through");
-        assert_eq!(dir, -1, "now scrolling up");
-    }
-
-    #[test]
-    fn resuming_forward_abandons_a_half_built_reversal() {
-        // A couple of backward twitches were held while scrolling down...
-        let (_, pending, _) = deadzone_step(-1, DEADZONE, 0, 1);
-        let (_, pending, _) = deadzone_step(-1, DEADZONE, pending, 1);
-        assert_eq!(pending, -2);
-        // ...then the wheel keeps going down. The twitches are dropped, not
-        // emitted as a phantom upward scroll.
-        let (emit, pending, dir) = deadzone_step(3, DEADZONE, pending, 1);
-        assert_eq!(emit, Some(3), "forward movement is never clipped");
-        assert_eq!(pending, 0, "the half-built reversal is discarded");
-        assert_eq!(dir, 1);
-    }
-
-    use super::scale_step;
-
-    /// The MX Master 2S multiplier divides 120 evenly, so nothing is ever left
-    /// over and the remainder is a non-issue on that hardware.
-    #[test]
-    fn a_dividing_multiplier_never_leaves_a_remainder() {
-        assert_eq!(scale_step(1, 8, 0), (15, 0));
-        assert_eq!(scale_step(-1, 8, 0), (-15, 0));
-    }
-
-    /// A multiplier that does not divide 120 leaves a fraction that must be
-    /// carried, or a slow scroll would be rounded away one increment at a time.
-    #[test]
-    fn a_fraction_is_carried_across_same_direction_reports() {
-        // 120 / 16 = 7 remainder 8.
-        assert_eq!(scale_step(1, 16, 0), (7, 8));
-        // Next increment the same way spends the carried 8: 128 / 16 = 8.
-        assert_eq!(scale_step(1, 16, 8), (8, 0));
-    }
-
-    /// The bug: a fraction accumulated scrolling one way must not bleed into the
-    /// first step of a scroll back the other way.
-    #[test]
-    fn the_carry_is_dropped_when_the_wheel_reverses() {
-        // Scrolling down left a positive fraction behind.
-        let (_, remainder) = scale_step(1, 16, 0);
-        assert_eq!(remainder, 8);
-        // Now reverse. With the stale +8 carried it would be -112 / 16; dropped,
-        // it is a clean -120 / 16, and the leftover now points the new way.
-        let (out, remainder) = scale_step(-1, 16, remainder);
-        assert_eq!(out, -7);
-        assert!(remainder <= 0, "the carry must not still point the old way");
-        // Continuing back up spends that fraction: -128 / 16 = -8.
-        assert_eq!(scale_step(-1, 16, remainder), (-8, 0));
     }
 }

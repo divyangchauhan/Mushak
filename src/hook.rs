@@ -70,6 +70,9 @@ pub(crate) fn click_blocks_scroll() -> bool {
 fn suppress_click_scroll(msg: u32, paused: bool) -> bool {
     let mut guard = CLICK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let now = Instant::now();
+    if msg == WM_MBUTTONDOWN {
+        state::cancel_wheel_motion();
+    }
     guard.update(msg, now);
     msg == WM_MOUSEWHEEL && !paused && guard.blocks(now)
 }

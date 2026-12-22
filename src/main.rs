@@ -17,6 +17,7 @@ mod startup;
 mod state;
 mod statusfile;
 mod tray;
+mod wheel_math;
 
 fn main() {
     #[cfg(debug_assertions)]

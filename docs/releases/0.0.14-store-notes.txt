@@ -1,0 +1,1 @@
+Choose Standard, Smooth or High-res scrolling and adjust the speed on supported mice. Smooth spreads wheel movement over time in Chrome, Edge and Firefox. Other apps receive whole steps. Upgrading keeps your previous scroll style. To try Smooth, open Mouse controls, select the wheel, choose Scrolling > Smooth and save.

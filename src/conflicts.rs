@@ -5,6 +5,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 
 /// Process-name fragments (lowercase) that indicate a conflicting driver.
@@ -23,6 +24,7 @@ pub struct ConflictProc {
 /// routinely returns several entries sharing a name.
 pub fn scan() -> Vec<ConflictProc> {
     let mut found: Vec<ConflictProc> = Vec::new();
+    let session = process_session(std::process::id());
     unsafe {
         let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
             Ok(s) => s,
@@ -40,7 +42,9 @@ pub fn scan() -> Vec<ConflictProc> {
         if Process32FirstW(snapshot, &mut entry).is_ok() {
             loop {
                 let name = wide_to_string(&entry.szExeFile).to_ascii_lowercase();
-                if NEEDLES.iter().any(|n| name.contains(n)) {
+                if NEEDLES.iter().any(|n| name.contains(n))
+                    && process_session(entry.th32ProcessID) == session
+                {
                     found.push(ConflictProc {
                         pid: entry.th32ProcessID,
                         name,
@@ -56,12 +60,28 @@ pub fn scan() -> Vec<ConflictProc> {
     found
 }
 
+fn process_session(pid: u32) -> Option<u32> {
+    let mut session = 0;
+    unsafe { ProcessIdToSessionId(pid, &mut session).ok()? };
+    Some(session)
+}
+
 /// The distinct names of conflicting processes currently running.
 pub fn detect() -> Vec<String> {
     let mut names: Vec<String> = scan().into_iter().map(|p| p.name).collect();
     names.sort();
     names.dedup();
     names
+}
+
+/// Only the actual agent handles wheel input. The updater can stay running
+/// after the user quits Options+.
+pub fn options_agent_running() -> bool {
+    scan().iter().any(|p| is_options_agent(&p.name))
+}
+
+pub fn is_options_agent(name: &str) -> bool {
+    name.eq_ignore_ascii_case("logioptionsplus_agent.exe")
 }
 
 /// What `kill_all` managed to do.
@@ -125,4 +145,21 @@ fn friendly(e: &windows::core::Error) -> String {
 fn wide_to_string(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_options_agent_takes_over_the_wheel() {
+        assert!(is_options_agent("LogiOptionsPlus_Agent.exe"));
+        for name in [
+            "logioptionsplus.exe",
+            "logioptionsplus_updater.exe",
+            "lghub_agent.exe",
+        ] {
+            assert!(!is_options_agent(name));
+        }
+    }
 }

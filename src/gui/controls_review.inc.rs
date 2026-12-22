@@ -131,7 +131,8 @@ async fn controls_review(ply: &mut Ply<()>, app: &mut App, output: &std::path::P
             "B4",
             &[
                 "wheel_form",
-                "sw_hires",
+                "scroll_mode",
+                "scroll_speed",
                 "sw_invert",
                 "deadzone",
                 "cancel_wheel",

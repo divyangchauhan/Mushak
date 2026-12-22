@@ -253,6 +253,10 @@ pub fn conflict_banner(ui: &mut Ui2, app: &mut App) {
                             format!("Could not quit {name}"),
                             format!("{why}. {name} can still intercept button presses. Quit it from its tray menu."),
                         ),
+                        None if app.conflict_names.iter().any(|name| crate::conflicts::is_options_agent(name)) => (
+                            "Options+ controls the wheel".into(),
+                            "Quit Options+ to use Mushak scrolling and SmartShift.".into(),
+                        ),
                         None => (
                             format!("{names} is running"),
                             "The other app can intercept button presses. Quit it, then use Resume if Mushak is paused.".into(),
@@ -291,6 +295,10 @@ pub fn conflict_banner(ui: &mut Ui2, app: &mut App) {
                     }
                     let command = if failure.is_some() {
                         "Retry quit".to_owned()
+                    } else if app.conflict_names.len() > 1 {
+                        "Quit drivers".to_owned()
+                    } else if crate::conflicts::is_options_agent(&names) {
+                        "Quit Options+".to_owned()
                     } else {
                         format!("Quit {names}")
                     };

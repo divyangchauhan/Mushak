@@ -5,7 +5,7 @@ use super::{
     protocol::*,
     transport::{ConnectionKind, HidppTransport},
 };
-use crate::config::SmartShiftMode;
+use crate::config::{DeviceConfig, ScrollMode, SmartShiftMode};
 use anyhow::{bail, Result};
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +15,8 @@ struct Fixture {
     features: Vec<u16>,
     battery_status_caps: Option<[u8; 2]>,
     multiplier: u8,
+    ratcheted: Option<bool>,
+    wheel_mode: u8,
     controls: Vec<(u16, bool)>,
     dpi_entries: Vec<u16>,
 }
@@ -22,6 +24,7 @@ struct Fixture {
 fn simulated_mouse(fixture: Fixture) -> (Device, Arc<Mutex<Vec<Vec<u8>>>>) {
     let writes = Arc::new(Mutex::new(Vec::new()));
     let trace = writes.clone();
+    let mut wheel_mode = fixture.wheel_mode;
     let io = HidppTransport::test(fixture.connection, move |request| -> Result<Report> {
         trace.lock().unwrap().push(request.to_vec());
         let index = request[1];
@@ -92,9 +95,19 @@ fn simulated_mouse(fixture: Fixture) -> (Device, Arc<Mutex<Vec<Vec<u8>>>>) {
             (FEAT_SMART_SHIFT, 0) => payload.extend_from_slice(&[2, 10, 20]),
             (FEAT_SMART_SHIFT_ENHANCED, 1) => payload.extend_from_slice(&[2, 10, 60]),
             (FEAT_SMART_SHIFT, 1) | (FEAT_SMART_SHIFT_ENHANCED, 2) => {}
-            (FEAT_HIRES_WHEEL, 0) => payload.extend_from_slice(&[fixture.multiplier, 8]),
-            (FEAT_HIRES_WHEEL, 1) => payload.push(0),
-            (FEAT_HIRES_WHEEL, 2) => {}
+            (FEAT_HIRES_WHEEL, 0) => payload.extend_from_slice(&[
+                fixture.multiplier,
+                if fixture.ratcheted.is_some() {
+                    0x0c
+                } else {
+                    0x08
+                },
+            ]),
+            (FEAT_HIRES_WHEEL, 1) => payload.push(wheel_mode),
+            (FEAT_HIRES_WHEEL, 2) => wheel_mode = request[4],
+            (FEAT_HIRES_WHEEL, 3) => {
+                payload.push(u8::from(fixture.ratcheted.expect("ratchet unsupported")))
+            }
             (FEAT_ADJUSTABLE_DPI, 0) | (FEAT_EXTENDED_ADJUSTABLE_DPI, 0) => payload.push(1),
             (FEAT_ADJUSTABLE_DPI, 1) | (FEAT_EXTENDED_ADJUSTABLE_DPI, 2) => {
                 payload.push(0);
@@ -168,9 +181,94 @@ fn fixture(
         features,
         battery_status_caps: Some([100, 0x06]),
         multiplier: 15,
+        ratcheted: None,
+        wheel_mode: 0,
         controls,
         dpi_entries: vec![400, 0xE064, 8000, 0],
     }
+}
+
+#[test]
+fn ratchet_switch_during_a_request_waits_for_the_reply_and_preserves_mode_bits() {
+    let mut input = fixture(
+        "MX Master 2S",
+        ConnectionKind::Bluetooth,
+        FEAT_BATTERY_STATUS,
+        false,
+        false,
+    );
+    input.ratcheted = Some(true);
+    input.wheel_mode = 0x84;
+    input.multiplier = 8;
+    let (mut dev, writes) = simulated_mouse(input);
+    dev.discover().unwrap();
+    let idx = dev.features.hires_wheel.unwrap();
+    let config = DeviceConfig {
+        invert_scroll: true,
+        ..DeviceConfig::default()
+    };
+    dev.configure_wheel(&config, false, false).unwrap();
+    assert_eq!(dev.get_wheel_mode().unwrap(), 0x81);
+    writes.lock().unwrap().clear();
+    let switch = |state| Report::new(&[REPORT_ID_LONG, dev.index, idx, 0x10, state]);
+    dev.transport.queue_event(switch(0));
+    assert_eq!(dev.get_wheel_mode().unwrap(), 0x81);
+    assert_eq!(writes.lock().unwrap().len(), 1, "no nested mode write");
+    dev.flush_ratchet().unwrap();
+    assert_eq!(dev.get_wheel_mode().unwrap(), 0x83);
+    dev.on_wheel_event(&switch(0));
+    dev.flush_ratchet().unwrap();
+    assert_eq!(writes.lock().unwrap().len(), 3, "ignore repeated switches");
+    dev.on_wheel_event(&switch(0xf1));
+    dev.flush_ratchet().unwrap();
+    assert_eq!(dev.get_wheel_mode().unwrap(), 0x81);
+    dev.configure_wheel(&config, true, false).unwrap();
+    dev.on_wheel_event(&switch(0));
+    dev.flush_ratchet().unwrap();
+    assert_eq!(
+        dev.get_wheel_mode().unwrap(),
+        0x84,
+        "fallback keeps native invert"
+    );
+    dev.configure_wheel(&config, false, false).unwrap();
+    dev.restore_wheel();
+    assert_eq!(
+        dev.get_wheel_mode().unwrap(),
+        0x80,
+        "restore uses the saved config"
+    );
+}
+
+#[test]
+fn speed_can_divert_without_smoothing_and_options_ownership_suspends_writes() {
+    let (mut dev, writes) = simulated_mouse(fixture(
+        "No ratchet sensor",
+        ConnectionKind::Bluetooth,
+        FEAT_BATTERY_STATUS,
+        false,
+        false,
+    ));
+    dev.discover().unwrap();
+    let mut config = DeviceConfig {
+        invert_scroll: true,
+        scroll_mode: ScrollMode::Standard,
+        ..DeviceConfig::default()
+    };
+    dev.configure_wheel(&config, false, false).unwrap();
+    assert_eq!(dev.get_wheel_mode().unwrap(), 4);
+    config.scroll_speed = 70;
+    dev.configure_wheel(&config, false, false).unwrap();
+    assert_eq!(dev.get_wheel_mode().unwrap(), 1);
+    config.scroll_mode = ScrollMode::Smooth;
+    dev.configure_wheel(&config, false, false).unwrap();
+    assert_eq!(dev.get_wheel_mode().unwrap(), 3);
+    writes.lock().unwrap().clear();
+    config.scroll_speed = 50;
+    config.scroll_mode = ScrollMode::Standard;
+    dev.configure_wheel(&config, false, true).unwrap();
+    assert!(writes.lock().unwrap().is_empty());
+    dev.configure_wheel(&config, false, false).unwrap();
+    assert_eq!(dev.get_wheel_mode().unwrap(), 4);
 }
 
 #[test]
@@ -516,7 +614,7 @@ fn device_actions_write_validated_dpi_and_preserve_wheel_default_or_torque() {
         };
         assert!(writes.lock().unwrap().iter().any(|r| r[2] == wheel
             && r[3] >> 4 == if enhanced { 2 } else { 1 }
-            && r[4..7] == [1, 1, if enhanced { 60 } else { 20 }]));
+            && r[4..7] == [1, 255, if enhanced { 60 } else { 20 }]));
         dev.perform_action(&Action::ChangePointerSpeed {
             first: 1000,
             second: 1600,

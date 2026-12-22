@@ -2,7 +2,8 @@
 
 use super::widgets::{self, Ui2};
 use super::{fonts, App};
-use crate::config::SmartShiftMode;
+use crate::config::{ScrollMode, SmartShiftMode};
+use crate::wheel_math;
 use ply_engine::prelude::*;
 
 pub(super) fn available(device: &crate::hidpp::device::DeviceStatus) -> bool {
@@ -44,51 +45,42 @@ pub(super) fn form(ui: &mut Ui2, app: &mut App) {
                     .height(fit!())
                     .layout(|l| l.direction(TopToBottom).gap(6))
                     .children(|ui| {
-                        widgets::eyebrow(ui, &pal, "Wheel mode");
-                        ui.element()
-                            .width(grow!())
-                            .height(fit!())
-                            .layout(|l| l.direction(LeftToRight).gap(4))
-                            .children(|ui| {
-                                for (i, (mode, label)) in [
-                                    (SmartShiftMode::AlwaysRatchet, "Ratchet"),
-                                    (SmartShiftMode::AlwaysFreespin, "Free-spin"),
-                                    (SmartShiftMode::SmartShift, "SmartShift"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
-                                    if choice(
-                                        ui,
-                                        &pal,
-                                        ("mode", i as u32).into(),
-                                        label,
-                                        draft.smartshift == mode,
-                                    ) {
-                                        draft.smartshift = mode;
-                                    }
-                                }
-                            });
-                        ui.element()
-                            .width(grow!())
-                            .height(fixed!(if side_by_side { 3.0 } else { 6.0 }))
-                            .empty();
+                        choices(
+                            ui,
+                            &pal,
+                            "mode",
+                            "Wheel mode",
+                            &mut draft.smartshift,
+                            [
+                                (SmartShiftMode::AlwaysRatchet, "Ratchet"),
+                                (SmartShiftMode::AlwaysFreespin, "Free-spin"),
+                                (SmartShiftMode::SmartShift, "SmartShift"),
+                            ],
+                        );
                         let enabled = draft.smartshift == SmartShiftMode::SmartShift;
                         let max = caps.smartshift_max_threshold.max(1);
-                        let label = format!("{} / {max}", draft.smartshift_threshold.min(max));
+                        // Keep the saved value in firmware units. Merely opening
+                        // this editor must preserve even legacy thresholds 1..3.
+                        let threshold = draft.smartshift_threshold.clamp(1, max);
+                        let sensitivity = sensitivity_percent(threshold);
+                        let label = if threshold < 4 {
+                            format!("Custom, threshold {threshold}")
+                        } else {
+                            format!("{sensitivity}%")
+                        };
                         if let Some(v) = range(
                             ui,
                             &pal,
                             "flick",
                             ("Flick sensitivity", &label),
-                            1..=i64::from(max),
-                            draft.smartshift_threshold,
+                            0..=100,
+                            sensitivity,
                             enabled,
                         ) {
-                            draft.smartshift_threshold = v;
+                            draft.smartshift_threshold = wheel_math::smartshift(true, v).min(max);
                         }
                         let hint = if enabled {
-                            "Lower values switch to free-spin with a gentler flick."
+                            "Higher sensitivity releases the wheel sooner."
                         } else {
                             "Select SmartShift to adjust sensitivity."
                         };
@@ -103,58 +95,83 @@ pub(super) fn form(ui: &mut Ui2, app: &mut App) {
                     .height(fit!())
                     .layout(|l| l.direction(TopToBottom).gap(6))
                     .children(|ui| {
-                        for (supported, id, title, value) in [
-                            (
-                                caps.invert_scroll,
-                                "sw_invert",
-                                "Invert scroll direction",
-                                &mut draft.invert_scroll,
-                            ),
-                            (
-                                caps.hires_scroll,
-                                "sw_hires",
-                                "High-resolution scrolling",
-                                &mut draft.hires_scroll,
-                            ),
-                        ] {
-                            if supported {
-                                let hit: Id = (id, 1u32).into();
-                                let hovered = ui.pointer_over(hit.clone()) || ui.pointer_over(id);
-                                ui.element()
-                                    .corner_radius(6.0)
-                                    .background_color(if hovered {
-                                        pal.s2
-                                    } else {
-                                        super::theme::TRANSPARENT
-                                    })
-                                    .width(grow!())
-                                    .height(fixed!(34.0))
-                                    .layout(|l| {
-                                        l.direction(LeftToRight).align(Left, CenterY).gap(8)
-                                    })
-                                    .children(|ui| {
-                                        let mut label_pressed = false;
-                                        ui.element()
-                                            .id(hit)
-                                            .width(grow!())
-                                            .height(grow!())
-                                            .layout(|l| l.align(Left, CenterY))
-                                            .accessibility(|a| a.button(title))
-                                            .children(|ui| {
-                                                label_pressed = ui.just_pressed();
-                                                ui.text(title, |t| {
-                                                    t.font(&fonts::SANS_SEMIBOLD)
-                                                        .font_size(14)
-                                                        .color(pal.text)
-                                                });
+                        if caps.invert_scroll {
+                            let id = "sw_invert";
+                            let title = "Invert scroll direction";
+                            let value = &mut draft.invert_scroll;
+                            let hit: Id = (id, 1u32).into();
+                            let hovered = ui.pointer_over(hit.clone()) || ui.pointer_over(id);
+                            ui.element()
+                                .corner_radius(6.0)
+                                .background_color(if hovered {
+                                    pal.s2
+                                } else {
+                                    super::theme::TRANSPARENT
+                                })
+                                .width(grow!())
+                                .height(fixed!(34.0))
+                                .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(8))
+                                .children(|ui| {
+                                    let mut label_pressed = false;
+                                    ui.element()
+                                        .id(hit)
+                                        .width(grow!())
+                                        .height(grow!())
+                                        .layout(|l| l.align(Left, CenterY))
+                                        .accessibility(|a| a.button(title))
+                                        .children(|ui| {
+                                            label_pressed = ui.just_pressed();
+                                            ui.text(title, |t| {
+                                                t.font(&fonts::SANS_SEMIBOLD)
+                                                    .font_size(14)
+                                                    .color(pal.text)
                                             });
-                                        if widgets::toggle(ui, &pal, id, *value) || label_pressed {
-                                            *value = !*value
-                                        }
-                                    });
-                            }
+                                        });
+                                    if widgets::toggle(ui, &pal, id, *value) || label_pressed {
+                                        *value = !*value
+                                    }
+                                });
                         }
                         if caps.hires_scroll {
+                            choices(
+                                ui,
+                                &pal,
+                                "scroll_mode",
+                                "Scroll style",
+                                &mut draft.scroll_mode,
+                                [
+                                    (ScrollMode::Standard, "Standard"),
+                                    (ScrollMode::Smooth, "Smooth"),
+                                    (ScrollMode::HighResolution, "High-res"),
+                                ],
+                            );
+                            let hint = match draft.scroll_mode {
+                                ScrollMode::Standard => {
+                                    "Whole notches. Windows takes over at 50% speed."
+                                }
+                                ScrollMode::Smooth => {
+                                    "Smooth scrolling in Chrome, Edge and Firefox."
+                                }
+                                ScrollMode::HighResolution => "Send small steps directly to apps.",
+                            };
+                            ui.text(hint, |t| {
+                                t.font(&fonts::SANS).font_size(12).color(pal.muted)
+                            });
+                            let speed = draft.scroll_speed.min(100);
+                            let label = format!("{speed}%  {:.2}x", wheel_math::gain(speed));
+                            if let Some(v) = range(
+                                ui,
+                                &pal,
+                                "scroll_speed",
+                                ("Scroll speed", &label),
+                                0..=100,
+                                speed,
+                                true,
+                            ) {
+                                draft.scroll_speed = v;
+                            }
+                        }
+                        if caps.hires_scroll && draft.scroll_mode == ScrollMode::HighResolution {
                             let max = caps.wheel_multiplier.unwrap_or(1).max(1);
                             let value = draft.scroll_deadzone.min(max);
                             let label = if value == 0 {
@@ -174,20 +191,42 @@ pub(super) fn form(ui: &mut Ui2, app: &mut App) {
                                 ("Ignore accidental nudges", &label),
                                 0..=i64::from(max),
                                 value,
-                                draft.hires_scroll,
+                                true,
                             ) {
                                 draft.scroll_deadzone = v;
                             }
-                            let hint = if draft.hires_scroll {
-                                "Ignore wheel movement below this threshold."
-                            } else {
-                                "Enable high-resolution scrolling to adjust."
-                            };
+                            let hint = "Ignore wheel movement below this threshold.";
                             ui.text(hint, |t| {
                                 t.font(&fonts::SANS).font_size(12).color(pal.muted)
                             });
                         }
                     });
+            }
+        });
+}
+
+fn sensitivity_percent(threshold: u8) -> u8 {
+    ((u16::from(50 - threshold.clamp(4, 50)) * 100 + 23) / 46) as u8
+}
+
+fn choices<T: Copy + PartialEq>(
+    ui: &mut Ui2,
+    pal: &super::theme::Palette,
+    id: &'static str,
+    title: &str,
+    selected: &mut T,
+    options: [(T, &str); 3],
+) {
+    widgets::eyebrow(ui, pal, title);
+    ui.element()
+        .width(grow!())
+        .height(fit!())
+        .layout(|l| l.direction(LeftToRight).gap(4))
+        .children(|ui| {
+            for (i, (mode, label)) in options.into_iter().enumerate() {
+                if choice(ui, pal, (id, i as u32).into(), label, *selected == mode) {
+                    *selected = mode;
+                }
             }
         });
 }
@@ -296,4 +335,20 @@ pub fn switch_row(
             }
         });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sensitivity_preserves_every_supported_threshold() {
+        assert_eq!(sensitivity_percent(38), 26);
+        for threshold in 4..=50 {
+            assert_eq!(
+                wheel_math::smartshift(true, sensitivity_percent(threshold)),
+                threshold
+            );
+        }
+    }
 }

@@ -61,7 +61,7 @@ pub(crate) fn action_supported(
     dpi: &[u16],
 ) -> bool {
     match action {
-        crate::config::Action::ShiftWheelMode => caps.smartshift,
+        crate::config::Action::ShiftWheelMode => caps.smartshift && !state::options_owns_wheel(),
         crate::config::Action::ChangePointerSpeed { first, second } => {
             caps.dpi && first != second && dpi.contains(first) && dpi.contains(second)
         }
@@ -134,6 +134,8 @@ pub enum DeviceCommand {
     ApplyDeviceConfig,
     /// Re-evaluate only the wheel mode after the foreground integrity changes.
     ApplyWheelMode,
+    /// Options+ started or stopped. Only wheel settings need updating.
+    WheelOwnerChanged,
     /// Re-assert every control's divert state per `config.gestures`.
     ApplyControlDiverts,
     /// Execute a hardware action on this worker.
@@ -174,6 +176,7 @@ fn run(rx: Receiver<DeviceCommand>, mut history: super::history::DeviceHistory) 
                 dev.apply_device_config();
                 dev.apply_diverts();
                 dev.event_loop(&rx);
+                dev.wheel.stop();
                 gestures::cancel();
                 if SHUTDOWN.load(Ordering::Relaxed) {
                     dev.restore_diverts();
@@ -214,6 +217,7 @@ pub struct Device {
     /// Reprogrammable controls (0x1B04), read once per connection.
     pub(crate) controls: Vec<ControlInfo>,
     pub(crate) capabilities: DeviceCapabilities,
+    pub(crate) wheel: super::features::hires_wheel::Wheel,
     pub(crate) dpi_values: Vec<u16>,
     pub(crate) dpi_sensor: Option<u8>,
     pub(crate) held_controls: std::sync::Mutex<Vec<u16>>,
@@ -232,6 +236,7 @@ impl Device {
             battery_status_has_mileage: None,
             controls: Vec::new(),
             capabilities: DeviceCapabilities::default(),
+            wheel: Default::default(),
             dpi_values: Vec::new(),
             dpi_sensor: None,
             held_controls: std::sync::Mutex::new(Vec::new()),
@@ -357,6 +362,7 @@ impl Device {
             if multiplier > 0 && self.get_wheel_mode().is_ok() {
                 self.capabilities.hires_scroll = true;
                 self.capabilities.wheel_multiplier = Some(multiplier);
+                self.wheel.has_ratchet = flags & 0x04 != 0;
                 self.capabilities.invert_scroll = flags & 0x08 != 0;
             }
         }
@@ -486,6 +492,7 @@ impl Device {
         // the mouse woke / reconnected. Diverts and volatile settings reset on
         // sleep, so re-apply everything.
         if rep.report_id() == REPORT_ID_SHORT && rep.feature_index() == 0x41 {
+            self.wheel.stop();
             self.needs_reapply.store(true, Ordering::Relaxed);
             return;
         }
@@ -499,7 +506,7 @@ impl Device {
             return;
         }
 
-        // Wheel movement, diverted to us because high-resolution scrolling is on.
+        // Diverted movement or a ratchet switch notification.
         if Some(rep.feature_index()) == self.features.hires_wheel && rep.is_event() {
             self.on_wheel_event(rep);
             return;
@@ -512,6 +519,9 @@ impl Device {
         let reachable = self.ping(self.index).is_ok();
         state::update_device_status(|s| s.connected = reachable);
         if !reachable {
+            // A lost ping need not mean a lost handle. Keep accepting new
+            // reports if the mouse wakes before the next periodic refresh.
+            state::cancel_wheel_motion();
             bail!("mouse is currently unreachable");
         }
         if let Ok(battery) = self.read_battery() {
@@ -553,6 +563,10 @@ impl Device {
                         }
                     }
                     DeviceCommand::ApplyWheelMode => self.apply_wheel_mode(),
+                    DeviceCommand::WheelOwnerChanged => {
+                        self.apply_scroll_config();
+                        self.apply_diverts();
+                    }
                     DeviceCommand::ApplyControlDiverts => self.apply_diverts(),
                 }
             }
@@ -569,6 +583,13 @@ impl Device {
                 last_reapply = Instant::now();
             }
 
+            if let Err(e) = self.flush_ratchet() {
+                tracing::warn!("wheel resolution change failed: {e:#}");
+            }
+            // A second switch may have arrived during the mode write.
+            if self.wheel.has_pending_switch() {
+                continue;
+            }
             match self.transport.read(200) {
                 Ok(Some(rep)) => self.route_event(&rep),
                 Ok(None) => {}
@@ -586,7 +607,9 @@ impl Device {
     pub(crate) fn perform_action(&self, action: &crate::config::Action) -> Result<()> {
         use crate::config::{Action, SmartShiftMode};
         match action {
-            Action::ShiftWheelMode if self.capabilities.smartshift => {
+            Action::ShiftWheelMode
+                if self.capabilities.smartshift && !state::options_owns_wheel() =>
+            {
                 let mode = if self.get_smartshift()?.0 == 1 {
                     SmartShiftMode::AlwaysRatchet
                 } else {
@@ -594,6 +617,7 @@ impl Device {
                 };
                 self.apply_smartshift(mode, 1)?;
                 self.runtime_wheel.set(Some(mode));
+                self.apply_wheel_mode();
             }
             Action::ChangePointerSpeed { first, second } if self.capabilities.dpi => {
                 let next = super::features::dpi::toggle_target(
@@ -614,9 +638,20 @@ impl Device {
     /// Apply `config.device` (SmartShift, DPI, hi-res) and refresh the published
     /// settings snapshot.
     pub(crate) fn apply_device_config(&self) {
+        self.apply_scroll_config();
+        if self.capabilities.dpi {
+            let dpi = self.runtime_dpi.get().unwrap_or(state::config().device.dpi);
+            if let Err(e) = self.apply_dpi(dpi) {
+                tracing::warn!("apply dpi failed: {e:#}");
+            }
+        }
+        self.read_device_settings();
+    }
+
+    fn apply_scroll_config(&self) {
         let cfg = state::config();
         let d = &cfg.device;
-        if self.capabilities.smartshift {
+        if self.capabilities.smartshift && !state::options_owns_wheel() {
             if let Err(e) = self.apply_smartshift(
                 self.runtime_wheel.get().unwrap_or(d.smartshift),
                 d.smartshift_threshold,
@@ -625,26 +660,6 @@ impl Device {
             }
         }
         self.apply_wheel_mode();
-        if self.capabilities.dpi {
-            if let Err(e) = self.apply_dpi(self.runtime_dpi.get().unwrap_or(d.dpi)) {
-                tracing::warn!("apply dpi failed: {e:#}");
-            }
-        }
-        self.read_device_settings();
-    }
-
-    /// Apply the configured wheel behavior unless the foreground window is at
-    /// a higher integrity level. In that case Windows must receive the mouse's
-    /// native reports because UIPI rejects Mushak's `SendInput` replacement.
-    pub(crate) fn apply_wheel_mode(&self) {
-        let cfg = state::config();
-        let d = &cfg.device;
-        let hires =
-            d.hires_scroll && self.capabilities.hires_scroll && !state::wheel_native_fallback();
-        if let Err(e) = self.apply_hires(hires, d.invert_scroll && self.capabilities.invert_scroll)
-        {
-            tracing::warn!("apply hires failed: {e:#}");
-        }
     }
 
     /// Read current device settings (DPI list/current, SmartShift, hi-res) into

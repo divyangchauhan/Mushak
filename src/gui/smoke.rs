@@ -228,6 +228,7 @@ async fn check_editor_sizing(ply: &mut Ply<()>, app: &mut App, output: &std::pat
 }
 
 async fn check_wheel(ply: &mut Ply<()>, app: &mut App, output: &std::path::Path) {
+    use crate::config::ScrollMode;
     let config = app.draft.clone();
     let device = app.device_view.device.clone();
     let profile = app.selected_profile;
@@ -259,6 +260,29 @@ async fn check_wheel(ply: &mut Ply<()>, app: &mut App, output: &std::path::Path)
         let image = ply.bounding_box("mouse_middle");
         assert!(save.y + save.height <= h);
         snapshot(output, &format!("wheel-scrolling-{theme:?}"));
+        click(ply, app, ("scroll_mode", 2)).await;
+        assert_eq!(
+            app.wheel_draft.as_ref().unwrap().scroll_mode,
+            ScrollMode::HighResolution
+        );
+        assert!(ply.bounding_box("deadzone").is_some());
+        ply.set_scroll_position("wheel_form", (0.0, 500.0));
+        settle(ply, app).await;
+        snapshot(output, &format!("wheel-high-res-{theme:?}"));
+        ply.set_scroll_position("wheel_form", (0.0, 0.0));
+        settle(ply, app).await;
+        click(ply, app, ("scroll_mode", 0)).await;
+        assert_eq!(
+            app.wheel_draft.as_ref().unwrap().scroll_mode,
+            ScrollMode::Standard
+        );
+        click(ply, app, ("scroll_mode", 1)).await;
+        assert_eq!(
+            app.wheel_draft.as_ref().unwrap().scroll_mode,
+            ScrollMode::Smooth
+        );
+        assert!(ply.bounding_box("scroll_speed").is_some());
+        assert_eq!(ply.bounding_box("save_wheel").unwrap().y, save.y);
         click(ply, app, ("mode", 0)).await;
         assert_eq!(Config::load_strict().unwrap(), original);
         if w >= 840.0 {
@@ -295,6 +319,8 @@ async fn check_wheel(ply: &mut Ply<()>, app: &mut App, output: &std::path::Path)
     settle(ply, app).await;
     click(ply, app, ("mouse_label", 0)).await;
     click(ply, app, ("mode", 0)).await;
+    click(ply, app, ("scroll_mode", 0)).await;
+    app.wheel_draft.as_mut().unwrap().scroll_speed = 68;
     click(ply, app, "middle_click_tab").await;
     click(ply, app, "shortcut_tab").await;
     app.custom_key = Some(75);
@@ -304,6 +330,8 @@ async fn check_wheel(ply: &mut Ply<()>, app: &mut App, output: &std::path::Path)
     click(ply, app, "save_wheel").await;
     let mut expected = original;
     expected.device.smartshift = crate::config::SmartShiftMode::AlwaysRatchet;
+    expected.device.scroll_mode = ScrollMode::Standard;
+    expected.device.scroll_speed = 68;
     expected.profiles.last_mut().unwrap().buttons.middle = Action::key(&[Modifier::Ctrl], 75);
     assert_eq!(Config::load_strict().unwrap(), expected);
     app.close_picker();
@@ -1734,7 +1762,7 @@ async fn extra_states(
     ply.set_scroll_position("settings_content", (0.0, 0.0));
     settle(ply, app).await;
     app.draft.gestures.enabled = true;
-    app.draft.device.hires_scroll = false;
+    app.draft.device.scroll_mode = crate::config::ScrollMode::Standard;
     app.draft.device.smartshift = crate::config::SmartShiftMode::AlwaysRatchet;
     app.section = Section::Buttons;
     app.open_picker(PickerTarget::Button("middle".into()));
