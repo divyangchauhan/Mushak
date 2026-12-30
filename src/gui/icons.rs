@@ -24,7 +24,6 @@ icon!(NAV_DEVICE, "nav_device");
 
 // Button rows.
 icon!(BTN_BACK, "btn_back");
-icon!(BTN_FORWARD, "btn_forward");
 icon!(BTN_MIDDLE, "btn_middle");
 icon!(WHEEL_MODE, "wheel_mode");
 icon!(POINTER_SPEED, "pointer_speed");
@@ -46,6 +45,7 @@ icon!(CLOSE_SMALL, "close_small");
 // Controls.
 icon!(CHEVRON_RIGHT, "chevron_right");
 icon!(CHEVRON_DOWN, "chevron_down");
+icon!(CHEVRON_UP, "chevron_up");
 icon!(CHECK, "check");
 icon!(PLUS, "plus");
 icon!(TRASH, "trash");
@@ -56,8 +56,11 @@ icon!(REFRESH, "refresh");
 icon!(BLUETOOTH, "bluetooth");
 icon!(SEARCH, "search");
 icon!(WARN, "warn");
+icon!(PAUSE, "pause");
 icon!(ASLEEP, "asleep");
 icon!(BOLT, "bolt");
+icon!(GLOBE, "globe");
+icon!(REPORT, "report");
 
 // Action-picker categories.
 icon!(CAT_EDIT, "cat_edit");

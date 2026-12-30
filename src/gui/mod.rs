@@ -120,6 +120,7 @@ pub struct App {
     pub device_view: SharedStatus,
     status_next_check: Instant,
     resume: ResumeState,
+    pending_resume: Option<u32>,
     show_resume_steps: Option<bool>,
     compact_diagram: bool,
     /// The OS title bar is stripped after the first frame, once the window exists.
@@ -215,6 +216,7 @@ impl App {
             conflict_next_check: Instant::now() + Duration::from_secs(3),
             device_view: statusfile::read(),
             resume: ResumeState::Idle,
+            pending_resume: None,
             show_resume_steps: None,
             compact_diagram: false,
             status_next_check: Instant::now() + Duration::from_millis(500),
@@ -417,7 +419,7 @@ impl App {
                     .downcast_ref::<std::io::Error>()
                     .and_then(|e| e.raw_os_error());
                 let recovery = match cause {
-                    Some(32 | 33) => "Close any editor using the settings file, then try again. Your previous assignment is still active.",
+                    Some(32 | 33) => "Another app has %APPDATA%\\Mushak\\config.toml open. Close it and try again.",
                     Some(5) => "Windows denied write access. Check the settings file permissions and try again.",
                     Some(112) => "The drive is full. Free up space and try again.",
                     _ => "Check that the settings folder is writable, then try again.",
@@ -823,18 +825,18 @@ fn window(ui: &mut Ui2, app: &mut App) {
             if let Some((message, _, _, _)) = &app.saved_notice {
                 if app.picker.is_none() && !app.inline_mapping_notice() {
                     ui.element()
-                        .height(fixed!(36.0))
+                        .height(fixed!(38.0))
                         .width(fit!())
-                        .corner_radius(8.0)
+                        .corner_radius(10.0)
                         .floating(|f| {
                             f.attach_root()
                                 .anchor((Right, Bottom), (Right, Bottom))
-                                .offset((-20.0, -16.0))
+                                .offset((-28.0, -18.0))
                                 .z_index(60)
                                 .passthrough()
                         })
-                        .background_color(pal.pop)
-                        .border(|b| b.all(1).color(pal.line_strong))
+                        .background_color(Palette::mix(pal.good, 12.0, pal.pop))
+                        .border(|b| b.all(1).color(Palette::mix(pal.good, 45.0, pal.pop)))
                         .layout(|l| {
                             l.direction(LeftToRight)
                                 .gap(8)
@@ -850,6 +852,10 @@ fn window(ui: &mut Ui2, app: &mut App) {
                 }
             }
         });
+    if let Some(pid) = app.pending_resume.take() {
+        widgets::trigger_resume(app, pid);
+        miniquad::window::schedule_update();
+    }
 }
 
 fn titlebar(ui: &mut Ui2, app: &mut App) {
@@ -904,6 +910,7 @@ fn titlebar(ui: &mut Ui2, app: &mut App) {
                     }
                 });
             if paused {
+                ui.element().width(fixed!(16.0)).height(fixed!(1.0)).empty();
                 widgets::paused_status(ui, app);
             } else if matches!(app.resume, ResumeState::Confirmed(_)) {
                 ui.element()
@@ -938,7 +945,7 @@ fn titlebar(ui: &mut Ui2, app: &mut App) {
 
 fn rail_width() -> f32 {
     if screen_width() < 840.0 {
-        158.0
+        172.0
     } else {
         204.0
     }
@@ -1015,10 +1022,17 @@ fn content(ui: &mut Ui2, app: &mut App) {
             })
         })
         .children(|ui| {
+            let compact = screen_width() < 840.0;
             ui.element()
                 .width(grow!(0.0, 824.0))
                 .height(fit!())
-                .layout(|l| l.direction(TopToBottom).padding((24, 28, 24, 28)))
+                .layout(|l| {
+                    l.direction(TopToBottom).padding(if compact {
+                        (16, 20, 12, 20)
+                    } else {
+                        (24, 28, 32, 28)
+                    })
+                })
                 .children(|ui| {
                     if help {
                         widgets::resume_help(ui, app);
