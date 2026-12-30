@@ -105,4 +105,4 @@ app tile icon.
 - Privacy URL: <https://github.com/divyangchauhan/Mushak/blob/main/PRIVACY.md>
 - Copyright: Copyright 2026 Divyang Chauhan
 - License: MIT, <https://github.com/divyangchauhan/Mushak/blob/main/LICENSE>
-- What's new: Choose Standard, Smooth or High-res scrolling and adjust the speed on supported mice. Smooth spreads wheel movement over time in Chrome, Edge and Firefox. Other apps receive whole steps. Upgrading keeps your previous scroll style. To try Smooth, open Mouse controls, select the wheel, choose Scrolling > Smooth and save.
+- What's new: Refined the Mushak Settings interface across Dark and Light themes, desktop and compact windows, and connected, offline, and paused states. Improved diagram-to-list readability, action picker and keyboard shortcut editing, DPI before/after summaries, scroll wheel global-scope and disabled-state explanations, gesture off-state clarity, profile management, and harmonized iconography. Fixed an accessibility error when resuming from the Settings titlebar.
