@@ -39,9 +39,21 @@ fn swipe_distance_hint(device: &crate::hidpp::device::DeviceStatus, threshold: i
         .filter(|dpi| device.connected && device.capabilities.dpi && *dpi > 0)
     {
         let millimetres = threshold as f64 * 25.4 / f64::from(dpi);
-        format!("About {millimetres:.1} mm at the reported {dpi} DPI. A shorter move is a tap.")
+        format!("About {millimetres:.1} mm of movement at your current {dpi} DPI. Shorter moves count as a tap.")
     } else {
-        "A shorter move is a tap. The mouse has not reported its current DPI.".to_owned()
+        "Shorter moves count as a tap. Mouse DPI is not currently reported.".to_owned()
+    }
+}
+
+fn swipe_distance_headline(device: &crate::hidpp::device::DeviceStatus, threshold: i64) -> String {
+    if let Some(dpi) = device
+        .dpi_current
+        .filter(|dpi| device.connected && device.capabilities.dpi && *dpi > 0)
+    {
+        let millimetres = threshold as f64 * 25.4 / f64::from(dpi);
+        format!("~{millimetres:.1} mm")
+    } else {
+        format!("{threshold} counts")
     }
 }
 
@@ -59,26 +71,34 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         &app.device_view.device,
         &PickerTarget::Gesture("tap".into()),
     );
-    let hint = if compact && fixed_trigger {
+    let gestures_on = app.selected_gestures().enabled;
+    let hint = if !gestures_on {
+        "The gesture button uses its built-in mouse action. Saves automatically.".to_owned()
+    } else if compact && fixed_trigger {
         trigger_number.map_or_else(
             || "Tap the gesture button, or hold it and move to swipe.".to_owned(),
             |n| format!("Tap gesture button {n}, or hold it and move to swipe."),
         )
     } else {
-        "Tap the gesture button, or hold it and move the mouse to swipe.".to_owned()
+        "Tap the gesture button, or hold and move to swipe. Saves automatically.".to_owned()
     };
     super::buttons::profile_heading(ui, app, "Gestures", &hint);
     ui.element()
         .width(grow!())
-        .height(fixed!(if compact { 6.0 } else { 12.0 }))
+        .height(fixed!(if compact { 6.0 } else { 8.0 }))
         .empty();
 
     if !app.mouse_awake() {
         ui.text(
             "Mouse disconnected. These saved actions will apply when a supported mouse connects.",
-            |t| t.font(&fonts::SANS).font_size(13).color(pal.muted),
+            |t| {
+                t.font(&fonts::SANS)
+                    .font_size(13)
+                    .line_height(19)
+                    .color(pal.muted)
+            },
         );
-        ui.element().height(fixed!(14.0)).empty();
+        ui.element().height(fixed!(12.0)).empty();
     }
 
     if app.selected_profile > 0
@@ -102,13 +122,69 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
     }
     if fixed_trigger {
         if !compact {
-            let trigger = trigger_number.map_or_else(
-                || "Default gesture button".to_owned(),
-                |n| format!("Gesture button {n} on the mouse diagram"),
-            );
-            ui.text(&format!("Trigger: {trigger}"), |t| {
-                t.font(&fonts::SANS_MEDIUM).font_size(14).color(pal.muted)
-            });
+            let mut goto_diagram = false;
+            let hov = ui.pointer_over("gesture_trigger_link");
+            ui.element()
+                .id("gesture_trigger_link")
+                .width(fit!())
+                .height(fixed!(28.0))
+                .corner_radius(7.0)
+                .background_color(if hov { pal.s2 } else { pal.surface })
+                .border(|b| {
+                    b.all(1)
+                        .color(if hov { pal.accent } else { pal.line })
+                })
+                .accessibility(|a| a.button("Show trigger button on Mouse controls diagram"))
+                .layout(|l| {
+                    l.direction(LeftToRight)
+                        .align(Left, CenterY)
+                        .gap(7)
+                        .padding((0, 10, 0, 8))
+                })
+                .children(|ui| {
+                    goto_diagram = ui.just_pressed();
+                    if let Some(n) = trigger_number {
+                        ui.element()
+                            .width(fixed!(19.0))
+                            .height(fixed!(19.0))
+                            .corner_radius(10.0)
+                            .background_color(pal.s2)
+                            .border(|b| b.all(1).color(pal.line_strong))
+                            .layout(|l| l.align(CenterX, CenterY))
+                            .children(|ui| {
+                                ui.text(&n.to_string(), |t| {
+                                    t.font(&fonts::MONO_BOLD).font_size(11).color(pal.text)
+                                });
+                            });
+                        ui.text("Trigger: Gesture button", |t| {
+                            t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
+                        });
+                        ui.element()
+                            .width(fixed!(1.0))
+                            .height(fixed!(14.0))
+                            .background_color(pal.line_strong)
+                            .empty();
+                        ui.element()
+                            .width(fit!())
+                            .height(fit!())
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(3))
+                            .children(|ui| {
+                                ui.text("View on diagram", |t| {
+                                    t.font(&fonts::SANS_SEMIBOLD)
+                                        .font_size(12)
+                                        .color(pal.accent)
+                                });
+                                widgets::icon(ui, &icons::CHEVRON_RIGHT, 12.0, pal.accent);
+                            });
+                    } else {
+                        ui.text("Trigger: Default gesture button", |t| {
+                            t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
+                        });
+                    }
+                });
+            if goto_diagram && trigger_number.is_some() {
+                app.section = super::Section::Buttons;
+            }
         }
     } else {
         widgets::eyebrow(ui, &pal, "Gesture trigger");
@@ -149,7 +225,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         }
     }
     ui.element()
-        .height(fixed!(if compact { 4.0 } else { 12.0 }))
+        .height(fixed!(if compact { 4.0 } else { 14.0 }))
         .empty();
     let enabled = app.selected_gestures().enabled;
     let threshold = app.selected_gestures().tap_threshold as i64;
@@ -178,9 +254,10 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         toggle_enabled = true;
     }
 
-    ui.element().width(grow!()).height(fixed!(10.0)).empty();
+    ui.element().width(grow!()).height(fixed!(8.0)).empty();
     let g = app.selected_gestures();
-    let row_inset = if compact { 2 } else { 6 };
+    let row_height = if compact { 40.0 } else { 45.0 };
+    let label_col = if compact { 126.0 } else { 156.0 };
     let rows: Vec<(String, String, actions::Display)> = ROWS
         .iter()
         .map(|(slot, name)| {
@@ -198,46 +275,148 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
     ui.element()
         .width(grow!())
         .height(fit!())
-        .layout(|l| l.direction(TopToBottom).gap(4))
+        .layout(|l| l.direction(TopToBottom).gap(5))
         .children(|ui| {
             for (slot, name, disp) in &rows {
+                let id: Id = ("g_chip", slot_index(slot)).into();
+                let hovered = ui.pointer_over(id.clone());
+                let is_passive = matches!(
+                    disp.kind,
+                    actions::Kind::PassThrough | actions::Kind::Disabled
+                );
                 widgets::card(ui, &pal)
+                    .id(id)
+                    .height(fixed!(row_height))
+                    .background_color(if hovered { pal.s2 } else { pal.surface })
+                    .border(|b| {
+                        b.all(1)
+                            .color(if hovered { pal.accent } else { pal.line })
+                    })
+                    .accessibility(|a| {
+                        let summary = if disp.label.is_empty() {
+                            disp.keys.join(" ")
+                        } else {
+                            disp.label.clone()
+                        };
+                        a.button(&format!("Edit {name}, {summary}"))
+                    })
                     .layout(|l| {
                         l.direction(LeftToRight)
                             .align(Left, CenterY)
-                            .gap(16)
-                            .padding((row_inset, 16, row_inset, 16))
+                            .gap(12)
+                            .padding((0, if compact { 12 } else { 16 }, 0, if compact { 12 } else { 16 }))
                     })
                     .children(|ui| {
-                        widgets::icon(
-                            ui,
-                            row_icon(slot),
-                            24.0,
-                            if enabled { pal.accent } else { pal.muted },
-                        );
-                        ui.element().width(grow!()).height(fit!()).children(|ui| {
-                            ui.text(name, |t| {
-                                t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
-                            });
-                        });
-                        let id: Id = ("g_chip", slot_index(slot)).into();
-                        if widgets::action_chip(ui, &pal, id, disp) {
+                        if ui.just_pressed() {
                             open_picker = Some(PickerTarget::Gesture(slot.clone()));
                         }
+                        // Fixed left column aligns every assigned action on a single vertical axis.
+                        ui.element()
+                            .width(fixed!(label_col))
+                            .height(fit!())
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(11))
+                            .children(|ui| {
+                                ui.element()
+                                    .width(fixed!(if compact { 26.0 } else { 29.0 }))
+                                    .height(fixed!(if compact { 26.0 } else { 29.0 }))
+                                    .corner_radius(8.0)
+                                    .background_color(pal.win)
+                                    .border(|b| b.all(1).color(pal.line))
+                                    .layout(|l| l.align(CenterX, CenterY))
+                                    .children(|ui| {
+                                        widgets::icon(
+                                            ui,
+                                            row_icon(slot),
+                                            if compact { 15.0 } else { 16.0 },
+                                            pal.text,
+                                        );
+                                    });
+                                // Keep row titles, keycaps, and saved action labels at readable contrast
+                                // when gestures are off so editable rows look distinct from the disabled slider.
+                                ui.text(name, |t| {
+                                    t.font(&fonts::SANS_SEMIBOLD)
+                                        .font_size(14)
+                                        .color(pal.text)
+                                });
+                            });
+                        ui.element()
+                            .width(grow!(0.0))
+                            .height(fit!())
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(6))
+                            .children(|ui| {
+                                for cap in &disp.keys {
+                                    ui.element()
+                                        .height(fixed!(22.0))
+                                        .corner_radius(6.0)
+                                        .background_color(pal.keycap)
+                                        .border(|b| b.all(1).color(pal.line_strong))
+                                        .layout(|l| l.align(CenterX, CenterY).padding((0, 6, 0, 6)))
+                                        .children(|ui| {
+                                            ui.text(cap, |t| {
+                                                t.font(&fonts::MONO_SEMIBOLD)
+                                                    .font_size(widgets::px(11.5))
+                                                    .color(pal.text)
+                                            });
+                                        });
+                                }
+                                if !disp.label.is_empty() {
+                                    ui.text(&disp.label, |t| {
+                                        t.font(&fonts::SANS_MEDIUM)
+                                            .font_size(13)
+                                            .color(if is_passive {
+                                                pal.muted
+                                            } else if enabled {
+                                                pal.accent
+                                            } else {
+                                                pal.text
+                                            })
+                                    });
+                                }
+                            });
+                        if !enabled && !compact {
+                            ui.element()
+                                .height(fixed!(20.0))
+                                .corner_radius(5.0)
+                                .background_color(pal.s2)
+                                .border(|b| b.all(1).color(pal.line))
+                                .layout(|l| l.align(CenterX, CenterY).padding((0, 7, 0, 7)))
+                                .children(|ui| {
+                                    ui.text("Off", |t| {
+                                        t.font(&fonts::SANS_MEDIUM)
+                                            .font_size(11)
+                                            .color(super::theme::Palette::mix(
+                                                pal.text,
+                                                78.0,
+                                                pal.muted,
+                                            ))
+                                    });
+                                });
+                        }
+                        widgets::icon(
+                            ui,
+                            &icons::CHEVRON_RIGHT,
+                            if compact { 14.0 } else { 16.0 },
+                            if hovered { pal.accent } else { pal.muted },
+                        );
                     });
             }
         });
 
     // Put the five assignments before the optional tuning control at every width.
     ui.element()
-        .height(fixed!(if compact { 7.0 } else { 12.0 }))
+        .height(fixed!(if compact { 7.0 } else { 9.0 }))
         .empty();
     {
-        let inset = if compact { 8 } else { 16 };
+        let inset = if compact { 8 } else { 13 };
         widgets::card(ui, &pal)
+            .background_color(if enabled {
+                pal.surface
+            } else {
+                super::theme::Palette::mix(pal.surface, 45.0, pal.win)
+            })
             .layout(|l| {
                 l.direction(TopToBottom)
-                    .gap(3)
+                    .gap(4)
                     .padding((inset, 17, inset, 17))
             })
             .children(|ui| {
@@ -246,31 +425,40 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     .height(fit!())
                     .layout(|l| l.direction(LeftToRight).align(Left, CenterY))
                     .children(|ui| {
-                        ui.element().width(grow!()).height(fit!()).children(|ui| {
-                            ui.text(
-                                if enabled {
-                                    "Minimum swipe distance"
-                                } else {
-                                    "Saved swipe distance"
-                                },
-                                |t| t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text),
-                            );
-                        });
-                        ui.text(&format!("{threshold} counts"), |t| {
-                            t.font(&fonts::MONO_BOLD).font_size(13).color(pal.accent)
-                        });
+                        ui.element()
+                            .width(grow!())
+                            .height(fit!())
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(8))
+                            .children(|ui| {
+                                ui.text("Minimum swipe distance", |t| {
+                                    t.font(&fonts::SANS_SEMIBOLD)
+                                        .font_size(14)
+                                        .color(if enabled { pal.text } else { pal.faint })
+                                });
+                            });
+                        ui.text(
+                            &swipe_distance_headline(&app.device_view.device, threshold),
+                            |t| {
+                                t.font(&fonts::MONO_BOLD)
+                                    .font_size(13)
+                                    .color(if enabled { pal.accent } else { pal.faint })
+                            },
+                        );
                     });
-                ui.text(
-                    &swipe_distance_hint(&app.device_view.device, threshold),
-                    |t| {
-                        t.font(&fonts::SANS)
-                            .font_size(widgets::px(12.5))
-                            .color(pal.muted)
-                    },
-                );
+                let dist_hint = if enabled {
+                    swipe_distance_hint(&app.device_view.device, threshold)
+                } else {
+                    "Turn on gestures above to adjust.".to_owned()
+                };
+                ui.text(&dist_hint, |t| {
+                    t.font(&fonts::SANS)
+                        .font_size(widgets::px(12.5))
+                        .line_height(18)
+                        .color(if enabled { pal.muted } else { pal.faint })
+                });
                 ui.element()
                     .width(grow!())
-                    .height(fixed!(if compact { 6.0 } else { 12.0 }))
+                    .height(fixed!(if compact { 6.0 } else { 10.0 }))
                     .empty();
                 ui.element()
                     .width(grow!())
@@ -278,7 +466,9 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(12))
                     .children(|ui| {
                         ui.text("Shorter", |t| {
-                            t.font(&fonts::MONO_MEDIUM).font_size(13).color(pal.muted)
+                            t.font(&fonts::SANS_MEDIUM)
+                                .font_size(12)
+                                .color(if enabled { pal.muted } else { pal.faint })
                         });
                         if let Some(v) = widgets::slider_enabled(
                             ui,
@@ -292,7 +482,9 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                             new_threshold = Some(v);
                         }
                         ui.text("Longer", |t| {
-                            t.font(&fonts::MONO_MEDIUM).font_size(13).color(pal.muted)
+                            t.font(&fonts::SANS_MEDIUM)
+                                .font_size(12)
+                                .color(if enabled { pal.muted } else { pal.faint })
                         });
                     });
             });

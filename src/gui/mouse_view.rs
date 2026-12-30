@@ -290,8 +290,9 @@ fn extra_buttons(
 /// The pointer ends at the button, leaving its face visible.
 fn button_detail(ui: &mut Ui2, app: &App, model: Model, part: &Part, scale: f32) {
     let pal = app.pal;
-    let width = 211.0 * scale;
-    let image_height = width * 285.0 / 348.0;
+    let width = 212.0 * scale;
+    let pic_w = width - 24.0;
+    let image_height = pic_w * 285.0 / 348.0;
     let (image, left, top, title, caption) = if part.id == "mouse_mode" {
         let (image, left, top) = match model {
             Model::Original | Model::Master2S => (&CLASSIC_WHEEL, 84.0, 106.0),
@@ -317,8 +318,8 @@ fn button_detail(ui: &mut Ui2, app: &App, model: Model, part: &Part, scale: f32)
         )
     };
     let point = (
-        (part.point.0 - left) * width / 348.0,
-        (part.point.1 - top) * width / 348.0,
+        (part.point.0 - left) * pic_w / 348.0,
+        (part.point.1 - top) * pic_w / 348.0,
     );
     let number = control_number(&app.device_view.device, part.id)
         .expect("detail belongs to this model")
@@ -327,7 +328,7 @@ fn button_detail(ui: &mut Ui2, app: &App, model: Model, part: &Part, scale: f32)
         .id("thumb_detail")
         .width(fixed!(width))
         .height(fit!())
-        .floating(|f| f.attach_id("mouse_stage").offset((9.0, 0.0)))
+        .floating(|f| f.attach_id("mouse_stage").offset((0.0, 0.0)))
         .background_color(pal.surface)
         .border(|b| b.all(1).color(pal.line_strong))
         .corner_radius(12.0)
@@ -335,59 +336,74 @@ fn button_detail(ui: &mut Ui2, app: &App, model: Model, part: &Part, scale: f32)
         .children(|ui| {
             ui.element()
                 .width(grow!())
-                .height(fixed!(45.0))
-                .layout(|l| l.align(Left, CenterY).padding((0, 15, 0, 15)))
+                .height(fixed!(36.0))
+                .layout(|l| l.align(Left, CenterY).padding((0, 12, 0, 12)))
                 .children(|ui| {
                     ui.text(title, |t| {
-                        t.font(&fonts::SANS_SEMIBOLD).font_size(17).color(pal.text)
+                        t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
                     });
                 });
             ui.element()
-                .id("thumb_picture")
-                .width(fixed!(width))
-                .height(fixed!(image_height))
-                .overflow(|o| o.clip())
-                .background_color(theme::WHITE)
-                .image(image)
+                .width(grow!())
+                .height(fit!())
+                .layout(|l| l.padding((0, 12, 0, 12)))
                 .children(|ui| {
                     ui.element()
-                        .width(fixed!(2.0))
-                        .height(fixed!(27.0))
-                        .floating(|f| {
-                            f.attach_id("thumb_picture")
-                                .offset((point.0 - 1.0, point.1 - 27.0))
-                                .z_index(2)
-                        })
-                        .background_color(pal.accent)
-                        .empty();
-                    ui.element()
-                        .id(part.id)
-                        .width(fixed!(26.0))
-                        .height(fixed!(26.0))
-                        .floating(|f| {
-                            f.attach_id("thumb_picture")
-                                .offset((point.0 - 13.0, point.1 - 51.0))
-                                .z_index(3)
-                        })
-                        .accessibility(|a| a.static_text(part.label))
-                        .background_color(pal.accent)
-                        .corner_radius(13.0)
-                        .layout(|l| l.align(CenterX, CenterY))
+                        .id("thumb_picture")
+                        .width(fixed!(pic_w))
+                        .height(fixed!(image_height))
+                        .corner_radius(8.0)
+                        .border(|b| b.all(1).color(pal.line))
+                        .overflow(|o| o.clip())
+                        .background_color(theme::WHITE)
+                        .image(image)
                         .children(|ui| {
-                            ui.text(&number, |t| {
-                                t.font(&fonts::MONO_BOLD)
-                                    .font_size(14)
-                                    .color(pal.accent_ink)
-                            });
+                            ui.element()
+                                .width(fixed!(2.0))
+                                .height(fixed!(27.0))
+                                .floating(|f| {
+                                    f.attach_id("thumb_picture")
+                                        .offset((point.0 - 1.0, point.1 - 27.0))
+                                        .z_index(2)
+                                })
+                                .background_color(pal.accent)
+                                .empty();
+                            ui.element()
+                                .id(part.id)
+                                .width(fixed!(26.0))
+                                .height(fixed!(26.0))
+                                .floating(|f| {
+                                    f.attach_id("thumb_picture")
+                                        .offset((point.0 - 13.0, point.1 - 51.0))
+                                        .z_index(3)
+                                })
+                                .accessibility(|a| a.static_text(part.label))
+                                .background_color(pal.accent)
+                                .corner_radius(13.0)
+                                .layout(|l| l.align(CenterX, CenterY))
+                                .children(|ui| {
+                                    ui.text(&number, |t| {
+                                        t.font(&fonts::MONO_BOLD)
+                                            .font_size(14)
+                                            .color(pal.accent_ink)
+                                    });
+                                });
                         });
                 });
             ui.element()
                 .width(grow!())
-                .height(fixed!(40.0))
-                .layout(|l| l.align(Left, CenterY).padding((0, 15, 0, 15)))
+                .height(fit!())
+                .layout(|l| {
+                    l.direction(TopToBottom)
+                        .gap(3)
+                        .padding((10, 12, 12, 12))
+                })
                 .children(|ui| {
+                    ui.text(part.label, |t| {
+                        t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
+                    });
                     ui.text(caption, |t| {
-                        t.font(&fonts::SANS).font_size(14).color(pal.muted)
+                        t.font(&fonts::SANS).font_size(12).color(pal.muted)
                     });
                 });
         });
@@ -438,35 +454,54 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         .into_iter()
         .map(|button| (button.slot.clone(), button.name.clone(), button.cid))
         .collect();
-    let editing = app.picker_anchor.is_some() && screen_width() >= 840.0;
-    // Reserve the right column for the editor while keeping every marker on the artwork.
+    let compact = screen_width() < 840.0;
+    let editing = app.picker_anchor.is_some() && !compact;
+    // Keep the stage column geometry fixed across connected and offline states so
+    // the diagram and control list never jump horizontally.
     let wheel_editor = app.wheel_draft.is_some();
-    let reserve_editor_space =
-        screen_width() >= 840.0 && (editing || super::scroll::available(&app.device_view.device));
-    let factor = if reserve_editor_space {
-        if model == Model::Master4 {
-            0.70
-        } else {
-            0.77
-        }
+    let factor = if wheel_editor {
+        0.51
+    } else if compact {
+        0.65
+    } else if model == Model::Master4 {
+        0.73
     } else {
-        1.0
+        0.81
     };
     let art_scale = scale * factor;
-    let art_y = ((1.0 - factor) * 120.0 - if reserve_editor_space { 0.0 } else { 14.0 }) * scale;
+    let art_x = if wheel_editor {
+        -8.0 * scale
+    } else if compact {
+        -6.0 * scale
+    } else {
+        0.0
+    };
+    let art_y = if wheel_editor {
+        118.0 * scale
+    } else {
+        ((1.0 - factor) * 95.0) * scale
+    };
     // Leave room for the separate row when firmware reports an unmapped location.
     let count = model
         .parts()
         .iter()
         .filter(|p| p.target(&app.device_view.device).is_some())
         .count();
-    let list_left = if reserve_editor_space { 324.0 } else { 379.0 };
-    let list_width = STAGE_WIDTH - list_left - 4.0;
-    let row_pitch = if model == Model::Master4 { 48.0 } else { 55.0 };
-    let extra_heading = if extras.is_empty() { 0.0 } else { 21.0 };
+    let list_left = if compact { 264.0 } else { 324.0 };
+    let list_width = STAGE_WIDTH - list_left;
+    let row_pitch = if compact {
+        58.0
+    } else if !extras.is_empty() {
+        47.0
+    } else if model == Model::Master4 {
+        50.0
+    } else {
+        56.0
+    };
+    let extra_heading = if extras.is_empty() { 0.0 } else { 32.0 };
     let list_height = (count + extras.len()) as f32 * row_pitch + extra_heading;
-    let list_top = ((STAGE_HEIGHT - count as f32 * row_pitch) / 2.0).max(5.0);
-    let stage_height = STAGE_HEIGHT.max(list_top + list_height + 5.0);
+    let list_top = ((STAGE_HEIGHT - list_height) / 2.0).max(if !extras.is_empty() { 8.0 } else { 2.0 });
+    let stage_height = STAGE_HEIGHT.max(list_top + list_height + 10.0);
     let mut selected = None;
 
     ui.element()
@@ -484,16 +519,21 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     return;
                 }
             }
+            let art_tint = if !app.device_view.device.connected || app.device_view.paused {
+                Color::rgba(255.0, 255.0, 255.0, 196.0)
+            } else {
+                theme::WHITE
+            };
             ui.element()
                 .width(fixed!(image_w * art_scale))
                 .height(fixed!(image_h * art_scale))
                 .floating(|f| {
                     f.attach_id("mouse_stage")
                         .clip_by_parent()
-                        .offset((image_x * art_scale, image_y * art_scale + art_y))
+                        .offset((image_x * art_scale + art_x, image_y * art_scale + art_y))
                         .passthrough()
                 })
-                .background_color(theme::WHITE)
+                .background_color(art_tint)
                 .image(
                     if matches!(model, Model::Original | Model::Master2S)
                         && app.prefs.theme == super::Theme::Dark
@@ -524,10 +564,15 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     part.label
                 };
                 let action = actions::assignment(app, &target);
+                let customized = !matches!(
+                    action.kind,
+                    actions::Kind::PassThrough | actions::Kind::Disabled
+                ) && !(matches!(target, PickerTarget::Gesture(_))
+                    && !app.selected_gestures().enabled);
                 let action_label = if action.label.is_empty() {
                     action.keys.join(" + ")
                 } else {
-                    action.label
+                    action.label.clone()
                 };
                 let action_label = if wheel && !target.available(&app.device_view.device) {
                     "Scrolling settings".to_owned()
@@ -535,6 +580,12 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     "Standard middle click".to_owned()
                 } else if wheel {
                     format!("Middle click: {action_label}")
+                } else if part.slot == "middle" && !app.device_view.device.connected {
+                    if matches!(action.kind, actions::Kind::PassThrough) {
+                        "Scrolling offline · Standard middle click".to_owned()
+                    } else {
+                        format!("Scrolling offline · Middle click: {action_label}")
+                    }
                 } else {
                     action_label
                 };
@@ -543,6 +594,11 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                 } else {
                     action_label
                 };
+                let show_keycaps = !wheel
+                    && !(part.slot == "middle" && !app.device_view.device.connected)
+                    && !action.keys.is_empty()
+                    && !(matches!(target, PickerTarget::Gesture(_))
+                        && !app.selected_gestures().enabled);
                 let active =
                     app.picker.as_ref() == Some(&target) && app.picker_anchor == Some(part.id);
                 // Only the active marker has a corresponding control while the editor is open.
@@ -553,20 +609,39 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                 let hovered = ui.pointer_over(part.id) || ui.pointer_over(label_id.clone());
                 let number = (index + 1).to_string();
                 let (x, y) = part.point_on_stage(model);
-                // Label the two adjacent thumb buttons on opposite sides of their contact points.
+                // Label adjacent thumb buttons and the top wheel-mode button with clean leader lines.
                 let leader = if matches!(
                     model,
                     Model::Original | Model::Master2S | Model::Master3 | Model::Master3S
                 ) {
                     match part.id {
-                        "mouse_back" => -19.0,
-                        "mouse_forward" => 19.0,
+                        "mouse_back" => {
+                            if wheel_editor {
+                                -24.0
+                            } else if compact {
+                                -38.0
+                            } else {
+                                -28.0
+                            }
+                        }
+                        "mouse_forward" => {
+                            if wheel_editor {
+                                18.0
+                            } else if compact {
+                                30.0
+                            } else {
+                                28.0
+                            }
+                        }
+                        "mouse_mode" => if compact || wheel_editor { -24.0 } else { -26.0 },
                         _ => 0.0,
                     }
                 } else if model == Model::Master4 {
                     match part.id {
-                        "mouse_forward" => 32.0,
-                        "mouse_gesture" => 22.0,
+                        "mouse_forward" => 24.0,
+                        "mouse_gesture" => 52.0,
+                        "mouse_mode" => -26.0,
+                        "mouse_haptic" => 32.0,
                         _ => 0.0,
                     }
                 } else {
@@ -574,7 +649,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                 };
                 // A vertical line from Back crosses the 4's polished thumb wheel.
                 let horizontal = if model == Model::Master4 && part.id == "mouse_back" {
-                    65.0
+                    48.0
                 } else {
                     0.0
                 };
@@ -586,7 +661,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                         .floating(|f| {
                             f.attach_id("mouse_stage")
                                 .offset((
-                                    (x - 44.0) * art_scale + horizontal * scale,
+                                    (x - 44.0) * art_scale + art_x + horizontal * scale,
                                     (y + leader) * art_scale
                                         + art_y
                                         + if leader < 0.0 { -43.0 } else { 15.0 },
@@ -612,7 +687,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                             f.attach_id("mouse_stage")
                                 .clip_by_parent()
                                 .offset((
-                                    x * art_scale - 10.0 * scale,
+                                    x * art_scale + art_x - 10.0 * scale,
                                     y * art_scale + art_y - 10.0 * scale,
                                 ))
                                 .z_index(2)
@@ -637,7 +712,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                             f.attach_id("mouse_stage")
                                 .clip_by_parent()
                                 .offset((
-                                    x * art_scale - 1.0,
+                                    x * art_scale + art_x - 1.0,
                                     y * art_scale + art_y + leader.min(0.0) * scale
                                         - if horizontal > 0.0 { 1.0 } else { 0.0 },
                                 ))
@@ -657,7 +732,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                         .floating(|f| {
                             f.attach_id("mouse_stage")
                                 .clip_by_parent()
-                                .offset((x * art_scale - 3.0, y * art_scale + art_y - 3.0))
+                                .offset((x * art_scale + art_x - 3.0, y * art_scale + art_y - 3.0))
                                 .z_index(2)
                                 .passthrough()
                         })
@@ -673,7 +748,10 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                         .floating(|f| {
                             f.attach_id("mouse_stage")
                                 .clip_by_parent()
-                                .offset(((x - 18.0) * art_scale, (y - 24.0) * art_scale + art_y))
+                                .offset((
+                                    (x - 18.0) * art_scale + art_x,
+                                    (y - 24.0) * art_scale + art_y,
+                                ))
                                 .z_index(1)
                         })
                         .accessibility(|a| a.button("Edit scroll wheel"))
@@ -686,16 +764,24 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                 let lx = list_left;
                 let ly = list_top + row as f32 * row_pitch;
                 row += 1;
+                let pin_dia = if compact {
+                    20.0
+                } else if wheel_editor {
+                    21.0
+                } else {
+                    24.0
+                };
+                let pin_r = pin_dia / 2.0;
                 ui.element()
                     .id(part.id)
-                    .width(fixed!(24.0 * scale))
-                    .height(fixed!(24.0 * scale))
+                    .width(fixed!(pin_dia * scale))
+                    .height(fixed!(pin_dia * scale))
                     .floating(|f| {
                         f.attach_id("mouse_stage")
                             .clip_by_parent()
                             .offset((
-                                x * art_scale + (horizontal - 12.0) * scale,
-                                y * art_scale + art_y + (leader - 12.0) * scale,
+                                x * art_scale + art_x + (horizontal - pin_r) * scale,
+                                y * art_scale + art_y + (leader - pin_r) * scale,
                             ))
                             .z_index(2)
                     })
@@ -703,13 +789,19 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                     .background_color(if active || hovered {
                         pal.accent
                     } else {
-                        pal.pop
+                        pal.surface
                     })
                     .border(|b| {
                         b.all(2).color(if active || hovered {
-                            pal.accent
+                            if app.prefs.theme == super::Theme::Light {
+                                theme::WHITE
+                            } else {
+                                pal.accent
+                            }
+                        } else if app.prefs.theme == super::Theme::Light {
+                            pal.text
                         } else {
-                            pal.muted
+                            Color::rgba(238.0, 241.0, 245.0, 200.0)
                         })
                     })
                     .accessibility(|a| {
@@ -726,7 +818,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                         }
                         ui.text(&number, |t| {
                             t.font(&fonts::MONO_BOLD)
-                                .font_size(13)
+                                .font_size(if compact || wheel_editor { 11 } else { 13 })
                                 .color(if active || hovered {
                                     pal.accent_ink
                                 } else {
@@ -803,8 +895,14 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                             .width(fixed!(22.0))
                             .height(fixed!(22.0))
                             .corner_radius(11.0)
-                            .background_color(pal.win)
-                            .border(|b| b.all(1).color(pal.line_strong))
+                            .background_color(pal.s2)
+                            .border(|b| {
+                                b.all(1).color(if app.prefs.theme == super::Theme::Light {
+                                    pal.line_strong
+                                } else {
+                                    Color::rgba(238.0, 241.0, 245.0, 96.0)
+                                })
+                            })
                             .layout(|l| l.align(CenterX, CenterY))
                             .children(|ui| {
                                 ui.text(&number, |t| {
@@ -817,27 +915,82 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                             .layout(|l| l.direction(TopToBottom).gap(3))
                             .children(|ui| {
                                 ui.text(label, |t| {
-                                    t.font(&fonts::SANS_SEMIBOLD).font_size(15).color(pal.text)
+                                    t.font(&fonts::SANS_SEMIBOLD)
+                                        .font_size(if compact { 14 } else { 15 })
+                                        .color(pal.text)
                                 });
-                                let label = if matches!(target, PickerTarget::Gesture(_))
+                                let value_label = if matches!(target, PickerTarget::Gesture(_))
                                     && !app.selected_gestures().enabled
                                 {
                                     "Gestures off"
                                 } else {
                                     &action_label
                                 };
-                                if screen_width() >= 840.0 {
-                                    ui.text(label, |t| {
-                                        t.font(&fonts::SANS_MEDIUM).font_size(14).color(pal.accent)
+                                let value_color = if customized { pal.accent } else { pal.muted };
+                                ui.element()
+                                    .width(grow!())
+                                    .height(fixed!(if compact { 18.0 } else { 20.0 }))
+                                    .layout(|l| {
+                                        l.direction(LeftToRight).align(Left, CenterY).gap(5)
+                                    })
+                                    .children(|ui| {
+                                        if show_keycaps {
+                                            for cap in &action.keys {
+                                                ui.element()
+                                                    .height(fixed!(if compact { 18.0 } else { 19.0 }))
+                                                    .corner_radius(5.0)
+                                                    .background_color(pal.keycap)
+                                                    .border(|b| b.all(1).color(pal.line_strong))
+                                                    .layout(|l| {
+                                                        l.align(CenterX, CenterY)
+                                                            .padding((0, 5, 0, 5))
+                                                    })
+                                                    .children(|ui| {
+                                                        ui.text(cap, |t| {
+                                                            t.font(&fonts::MONO_SEMIBOLD)
+                                                                .font_size(10)
+                                                                .color(pal.text)
+                                                        });
+                                                    });
+                                            }
+                                            if !action.label.is_empty() {
+                                                ui.text(&action.label, |t| {
+                                                    t.font(&fonts::SANS_MEDIUM)
+                                                        .font_size(if compact { 12 } else { 13 })
+                                                        .color(value_color)
+                                                });
+                                            }
+                                        } else {
+                                            ui.text(value_label, |t| {
+                                                t.font(&fonts::SANS_MEDIUM)
+                                                    .font_size(if compact { 12 } else { 13 })
+                                                    .color(value_color)
+                                            });
+                                        }
                                     });
-                                }
                             });
                         widgets::icon(
                             ui,
                             &icons::CHEVRON_RIGHT,
-                            18.0,
+                            if compact { 14.0 } else { 17.0 },
                             if hovered { pal.accent } else { pal.muted },
                         );
+                    });
+            }
+            if editing && wheel_editor {
+                ui.element()
+                    .width(fixed!(204.0 * scale))
+                    .height(fit!())
+                    .floating(|f| {
+                        f.attach_id("mouse_stage")
+                            .offset((0.0, (art_y + image_h * art_scale + 10.0 * scale)))
+                            .passthrough()
+                    })
+                    .layout(|l| l.align(CenterX, Top))
+                    .children(|ui| {
+                        ui.text("Click a pin to switch controls", |t| {
+                            t.font(&fonts::SANS).font_size(12).color(pal.muted)
+                        });
                     });
             }
             if !editing && !extras.is_empty() {
@@ -851,26 +1004,30 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                             .offset((x, y * scale))
                             .passthrough()
                     })
-                    .layout(|l| l.align(Left, CenterY))
+                    .layout(|l| l.align(Left, Bottom).padding((0, 0, 5, 0)))
                     .children(|ui| {
-                        ui.text("Outside the diagram", |t| {
-                            t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.muted)
-                        });
+                        widgets::eyebrow(ui, &pal, "Other buttons");
                     });
                 for (i, (slot, name, cid)) in extras.iter().enumerate() {
                     let target = PickerTarget::Button(slot.clone());
                     let action = actions::assignment(app, &target);
+                    let customized = !matches!(
+                        action.kind,
+                        actions::Kind::PassThrough | actions::Kind::Disabled
+                    );
                     let assignment = if action.label.is_empty() {
                         action.keys.join(" + ")
                     } else {
                         action.label
                     };
-                    let label = if name == "Additional button" || name.starts_with("Control 0x") {
-                        format!("Button 0x{cid:04X}")
+                    let unnamed = name == "Additional button" || name.starts_with("Control 0x");
+                    let label = if unnamed {
+                        "Unnamed button".to_owned()
                     } else {
                         name.clone()
                     };
                     let alias_key = format!("{}/{}", app.device_view.device.display_name(), slot);
+                    let has_alias = app.prefs.button_names.contains_key(&alias_key);
                     let displayed = app
                         .prefs
                         .button_names
@@ -899,30 +1056,127 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
                         .layout(|l| {
                             l.direction(LeftToRight)
                                 .align(Left, CenterY)
-                                .padding((4, 12, 4, 12))
-                                .gap(6)
+                                .padding((5, 12, 5, 12))
+                                .gap(8)
                         })
                         .children(|ui| {
-                            widgets::icon(ui, &icons::NAV_BUTTONS, 22.0, pal.muted);
                             ui.element()
-                                .width(grow!())
+                                .width(fixed!(22.0))
+                                .height(fixed!(22.0))
+                                .corner_radius(11.0)
+                                .background_color(pal.s2)
+                                .border(|b| {
+                                    b.all(1).color(if app.prefs.theme == super::Theme::Light {
+                                        pal.line_strong
+                                    } else {
+                                        Color::rgba(238.0, 241.0, 245.0, 96.0)
+                                    })
+                                })
+                                .layout(|l| l.align(CenterX, CenterY))
+                                .children(|ui| {
+                                    widgets::icon(ui, &icons::NAV_BUTTONS, 12.0, pal.muted);
+                                });
+                            ui.element()
+                                .width(grow!(0.0))
                                 .height(fit!())
-                                .layout(|l| l.direction(TopToBottom).gap(3))
+                                .layout(|l| l.direction(TopToBottom).gap(2))
                                 .children(|ui| {
                                     ui.text(&displayed, |t| {
                                         t.font(&fonts::SANS_SEMIBOLD).font_size(14).color(pal.text)
                                     });
-                                    ui.text(&assignment, |t| {
-                                        t.font(&fonts::SANS_MEDIUM).font_size(13).color(pal.accent)
-                                    });
+                                    ui.element()
+                                        .width(grow!())
+                                        .height(fixed!(19.0))
+                                        .layout(|l| {
+                                            l.direction(LeftToRight).align(Left, CenterY).gap(5)
+                                        })
+                                        .children(|ui| {
+                                            ui.text(&assignment, |t| {
+                                                t.font(&fonts::SANS_MEDIUM).font_size(13).color(
+                                                    if customized { pal.accent } else { pal.muted },
+                                                )
+                                            });
+                                            if unnamed && !has_alias {
+                                                ui.text("·", |t| {
+                                                    t.font(&fonts::SANS)
+                                                        .font_size(12)
+                                                        .color(pal.faint)
+                                                });
+                                                ui.text(&format!("0x{cid:04X}"), |t| {
+                                                    t.font(&fonts::MONO_MEDIUM)
+                                                        .font_size(12)
+                                                        .color(pal.muted)
+                                                });
+                                            }
+                                        });
                                 });
+                            let mut name_clicked = false;
+                            if unnamed && !has_alias {
+                                let name_id: Id = ("mouse_extra_name", u32::from(*cid)).into();
+                                let name_hov = ui.pointer_over(name_id.clone());
+                                ui.element()
+                                    .id(name_id)
+                                    .height(fixed!(24.0))
+                                    .corner_radius(6.0)
+                                    .background_color(if name_hov { pal.win } else { pal.s2 })
+                                    .border(|b| {
+                                        b.all(1).color(if name_hov {
+                                            pal.accent
+                                        } else {
+                                            pal.line_strong
+                                        })
+                                    })
+                                    .accessibility(|a| a.button("Name this button"))
+                                    .layout(|l| {
+                                        l.direction(LeftToRight)
+                                            .align(CenterX, CenterY)
+                                            .gap(4)
+                                            .padding((0, 7, 0, 7))
+                                    })
+                                    .children(|ui| {
+                                        widgets::icon(
+                                            ui,
+                                            &icons::CAT_EDIT,
+                                            12.0,
+                                            if name_hov {
+                                                pal.accent
+                                            } else {
+                                                theme::Palette::mix(pal.text, 78.0, pal.muted)
+                                            },
+                                        );
+                                        ui.text("Name", |t| {
+                                            t.font(&fonts::SANS_SEMIBOLD)
+                                                .font_size(11)
+                                                .color(if name_hov {
+                                                    pal.text
+                                                } else {
+                                                    theme::Palette::mix(pal.text, 82.0, pal.muted)
+                                                })
+                                        });
+                                        if ui.just_pressed() {
+                                            name_clicked = true;
+                                        }
+                                    });
+                                // Clear separation between the direct Name action and row assignment chevron.
+                                ui.element()
+                                    .width(fixed!(1.0))
+                                    .height(fixed!(16.0))
+                                    .background_color(pal.line)
+                                    .empty();
+                            }
                             widgets::icon(
                                 ui,
-                                &icons::CAT_EDIT,
-                                15.0,
+                                &icons::CHEVRON_RIGHT,
+                                17.0,
                                 if hover { pal.accent } else { pal.muted },
                             );
-                            if ui.just_pressed() {
+                            if name_clicked {
+                                app.open_picker(target);
+                                app.picker_row_label = Some(label);
+                                app.naming_button = true;
+                                ui.set_text_value("button_name_input", "");
+                                ui.set_focus("button_name_input");
+                            } else if ui.just_pressed() {
                                 app.open_picker(target);
                                 app.picker_row_label = Some(label);
                             }
@@ -941,7 +1195,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
         gesture_footer(
             ui,
             app,
-            "Gesture actions follow the selected profile.",
+            "Gesture actions follow the profile you're editing.",
             "Configure gestures",
         );
     }
@@ -953,6 +1207,7 @@ pub fn section(ui: &mut Ui2, app: &mut App) {
 pub(super) fn gesture_footer(ui: &mut Ui2, app: &mut App, hint: &str, label: &str) {
     let pal = app.pal;
     let mut gestures = false;
+    let hovered = ui.pointer_over("mouse_gestures");
     ui.element()
         .width(grow!())
         .height(fit!())
@@ -968,8 +1223,11 @@ pub(super) fn gesture_footer(ui: &mut Ui2, app: &mut App, hint: &str, label: &st
                 .width(fit!())
                 .height(fixed!(34.0))
                 .corner_radius(8.0)
-                .background_color(pal.surface)
-                .border(|b| b.all(1).color(pal.line_strong))
+                .background_color(if hovered { pal.s2 } else { pal.surface })
+                .border(|b| {
+                    b.all(1)
+                        .color(if hovered { pal.accent } else { pal.line_strong })
+                })
                 .accessibility(|a| {
                     if app.picker.is_none() {
                         a.button(label)
@@ -977,10 +1235,20 @@ pub(super) fn gesture_footer(ui: &mut Ui2, app: &mut App, hint: &str, label: &st
                         a.static_text(label)
                     }
                 })
-                .layout(|l| l.direction(LeftToRight).gap(8).padding((8, 12, 8, 12)))
+                .layout(|l| {
+                    l.direction(LeftToRight)
+                        .align(CenterX, CenterY)
+                        .gap(8)
+                        .padding((0, 14, 0, 12))
+                })
                 .children(|ui| {
                     gestures = ui.just_pressed();
-                    widgets::icon(ui, &icons::NAV_GESTURES, 16.0, pal.muted);
+                    widgets::icon(
+                        ui,
+                        &icons::NAV_GESTURES,
+                        16.0,
+                        if hovered { pal.accent } else { pal.muted },
+                    );
                     ui.text(label, |t| {
                         t.font(&fonts::SANS_MEDIUM).font_size(14).color(pal.text)
                     });

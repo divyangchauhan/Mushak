@@ -171,7 +171,7 @@ pub fn display_for(app: &super::App, target: &super::PickerTarget, action: &Acti
 pub fn display(action: &Action) -> Display {
     match action {
         Action::PassThrough => Display {
-            label: "Native action".into(),
+            label: "Mouse default".into(),
             keys: vec![],
             kind: Kind::PassThrough,
         },

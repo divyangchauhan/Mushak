@@ -86,7 +86,14 @@ fn snapshot(output: &std::path::Path, name: &str) {
             return;
         }
     }
-    get_screen_data().export_png(output.join(format!("{name}.png")).to_str().unwrap());
+    // The Win32 window is opaque (no WS_EX_LAYERED), whereas Ply's alpha blend
+    // equation reduces the OpenGL backbuffer alpha under translucent overlays.
+    // Force full alpha on export so captures match the real desktop appearance.
+    let mut image = get_screen_data();
+    for pixel in image.bytes.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    image.export_png(output.join(format!("{name}.png")).to_str().unwrap());
 }
 
 fn assert_panel_fits(ply: &Ply<()>, app: &App) {
@@ -1269,6 +1276,7 @@ async fn review_gallery(ply: &mut Ply<()>, app: &mut App, output: PathBuf) {
         click(ply, app, ("btn_chip", 0)).await;
         snapshot(&dir, "dialog");
         ply.set_text_value("picker_search", "zzzz");
+        ply.set_selection("picker_search", 4, 4);
         settle(ply, app).await;
         snapshot(&dir, "no-results");
         click(ply, app, "empty_clear").await;
@@ -1700,6 +1708,7 @@ async fn extra_states(
     click(ply, app, "name_button").await;
     assert!(app.naming_button);
     ply.set_text_value("button_name_input", "Spare button");
+    ply.set_selection("button_name_input", 12, 12);
     settle(ply, app).await;
     snapshot(dir, "name-control");
     click(ply, app, "save_button_name").await;
@@ -1765,8 +1774,8 @@ async fn extra_states(
     app.draft.device.scroll_mode = crate::config::ScrollMode::Standard;
     app.draft.device.smartshift = crate::config::SmartShiftMode::AlwaysRatchet;
     app.section = Section::Buttons;
-    app.open_picker(PickerTarget::Button("middle".into()));
     settle(ply, app).await;
+    click(ply, app, "mouse_middle").await;
     snapshot(dir, "scroll-limited");
     app.close_picker();
     app.device_view.device = DeviceStatus {

@@ -22,42 +22,60 @@ pub fn paused_status(ui: &mut Ui2, app: &mut App) {
     let pal = app.pal;
     let pid = app.device_view.resume_pid;
     let failed = matches!(app.resume, super::ResumeState::Failed);
-    let has_steps = failed || pid.is_none();
     let expanded = app.resume_steps_visible();
-    let bg = Palette::mix(pal.danger, 15.0, pal.win);
+    // Keep the titlebar pill status-only when either the full recovery page OR the
+    // bottom conflict banner already hosts the Resume button beside its instructions.
+    let inline_recovery = expanded && failed && pid.is_some();
+    let banner_owns_resume = app.show_conflict() && pid.is_some() && !failed;
+    let status_only = inline_recovery || banner_owns_resume;
+    let has_tray_toggle = pid.is_none() || (failed && !expanded);
+    // Reserve red for actual resume failure; use amber for an ordinary paused state.
+    let tone = if failed { pal.danger } else { pal.warn };
+    let bg = Palette::mix(tone, 15.0, pal.win);
+    let border = Palette::mix(tone, 36.0, pal.win);
     ui.element()
         .id("pause_state")
         .height(fixed!(28.0))
         .corner_radius(8.0)
         .background_color(bg)
+        .border(|b| b.all(1).color(border))
         .layout(|l| {
             l.direction(LeftToRight)
                 .align(Left, CenterY)
                 .gap(8)
-                .padding((2, 3, 2, 9))
+                .padding((2, if status_only { 10 } else { 4 }, 2, 10))
         })
         .children(|ui| {
-            ui.element()
-                .width(fixed!(6.0))
-                .height(fixed!(6.0))
-                .corner_radius(3.0)
-                .background_color(pal.danger)
-                .empty();
+            icon(ui, &icons::PAUSE, 11.0, tone);
             ui.text("Remapping paused", |t| {
                 t.font(&fonts::SANS_SEMIBOLD).font_size(13).color(pal.text)
             });
-            resume_button(ui, app);
-            if has_steps {
+            if !status_only {
+                resume_button(ui, app);
+            }
+            if has_tray_toggle {
                 let (id, label) = if expanded {
                     ("hide_resume_steps", "Close help")
                 } else {
                     ("show_resume_steps", "Tray help")
                 };
-                if pause_command(ui, &pal, id, label) {
+                if pause_command(ui, &pal, id, label, false) {
                     app.show_resume_steps = Some(!expanded);
                 }
             }
         });
+}
+
+pub(super) fn trigger_resume(app: &mut App, pid: u32) {
+    if crate::single_instance::ResumeEvent::request(pid).is_ok() {
+        app.resume = super::ResumeState::Requested {
+            pid,
+            at: std::time::Instant::now(),
+        };
+    } else {
+        app.resume = super::ResumeState::Failed;
+        app.show_resume_steps = Some(true);
+    }
 }
 
 fn resume_button(ui: &mut Ui2, app: &mut App) {
@@ -67,63 +85,351 @@ fn resume_button(ui: &mut Ui2, app: &mut App) {
         } else {
             "Resume"
         };
-        if pause_command(ui, &app.pal, "resume_remapping", label) {
-            if crate::single_instance::ResumeEvent::request(pid).is_ok() {
-                app.resume = super::ResumeState::Requested {
-                    pid,
-                    at: std::time::Instant::now(),
-                };
-            } else {
-                app.resume = super::ResumeState::Failed;
-                app.show_resume_steps = Some(true);
-            }
+        // Promote title-bar Resume to primary accent when no bottom conflict banner owns it.
+        let banner_visible = !app.conflict_names.is_empty() && !app.conflict_dismissed;
+        let primary = !banner_visible;
+        if pause_command(ui, &app.pal, "resume_remapping", label, primary) {
+            // Defer state mutation until the end of the frame so titlebar and resume_help
+            // never emit duplicate "resume_remapping" AccessKit nodes in the same frame.
+            app.pending_resume = Some(pid);
         }
     }
+}
+
+/// Shared back navigation button used across subpages and recovery views.
+pub fn back_button(ui: &mut Ui2, pal: &Palette, id: &'static str, label: &str) -> bool {
+    let hovered = ui.pointer_over(id);
+    let mut clicked = false;
+    ui.element()
+        .id(id)
+        .width(fit!())
+        .height(fixed!(32.0))
+        .corner_radius(8.0)
+        .background_color(if hovered { pal.s2 } else { pal.surface })
+        .border(|b| {
+            b.all(1)
+                .color(if hovered { pal.accent } else { pal.line_strong })
+        })
+        .accessibility(|a| a.button(label))
+        .layout(|l| {
+            l.direction(LeftToRight)
+                .gap(6)
+                .align(Left, CenterY)
+                .padding((0, 12, 0, 9))
+        })
+        .children(|ui| {
+            clicked = ui.just_pressed();
+            icon(ui, &icons::BTN_BACK, 14.0, pal.accent);
+            ui.text(label, |t| {
+                t.font(&fonts::SANS_SEMIBOLD).font_size(13).color(pal.text)
+            });
+        });
+    clicked
 }
 
 pub(super) fn resume_help(ui: &mut Ui2, app: &mut App) {
     let pal = app.pal;
     let failed = matches!(app.resume, super::ResumeState::Failed);
+    let pid = app.device_view.resume_pid;
+    let short = screen_height() < 430.0;
+    let mut retry = false;
     ui.element()
         .id("resume_help")
         .width(grow!())
         .height(fit!())
-        .layout(|l| l.direction(TopToBottom).gap(14))
+        .layout(|l| l.direction(TopToBottom).gap(if short { 8 } else { 14 }))
         .children(|ui| {
             let back = format!("Back to {}", app.section.label());
-            if pause_command(ui, &pal, "return_from_tray_help", &back) {
+            if back_button(ui, &pal, "return_from_tray_help", &back) {
                 app.show_resume_steps = Some(false);
             }
-            heading(ui, &pal,
-                if failed { "Resume failed" } else { "Resume from the tray" },
-                if failed { "Mushak is still paused. Use Retry or resume remapping from the tray." }
-                else { "Your saved button assignments will apply when remapping resumes." });
-            card(ui, &pal)
-                .layout(|l| l.direction(TopToBottom).gap(12).padding((16,18,16,18)))
-                .children(|ui| {
-                    for (step, instruction) in [
-                        ("1", "Right-click Mushak by the Windows clock. Check hidden icons if needed."),
-                        ("2", "Choose Resume remapping."),
-                    ] {
-                        ui.element().width(grow!()).height(fit!())
-                            .layout(|l| l.direction(LeftToRight).gap(12).align(Left,CenterY))
+            if failed {
+                card(ui, &pal)
+                    .background_color(Palette::mix(pal.danger, 10.0, pal.surface))
+                    .border(|b| b.all(1).color(Palette::mix(pal.danger, 40.0, pal.surface)))
+                    .layout(|l| {
+                        l.direction(LeftToRight)
+                            .align(Left, CenterY)
+                            .gap(16)
+                            .padding(if short {
+                                (10, 14, 10, 14)
+                            } else {
+                                (16, 18, 16, 18)
+                            })
+                    })
+                    .children(|ui| {
+                        ui.element()
+                            .width(fixed!(38.0))
+                            .height(fixed!(38.0))
+                            .corner_radius(10.0)
+                            .background_color(Palette::mix(pal.danger, 22.0, pal.surface))
+                            .layout(|l| l.align(CenterX, CenterY))
                             .children(|ui| {
-                                ui.element().width(fixed!(26.0)).height(fixed!(26.0)).corner_radius(13.0)
-                                    .background_color(pal.s2)
-                                    .layout(|l| l.align(CenterX, CenterY))
-                                    .children(|ui| { ui.text(step, |t| t.font(&fonts::SANS_BOLD).font_size(14).color(pal.accent)); });
-                                ui.element().width(grow!(0.0)).height(fit!()).children(|ui| {
-                                    ui.text(instruction, |t| t.font(&fonts::SANS_MEDIUM).font_size(15).color(pal.text));
+                                let icon_tint = if app.prefs.theme == super::Theme::Dark {
+                                    Palette::mix(WHITE, 30.0, pal.danger)
+                                } else {
+                                    pal.danger
+                                };
+                                icon(ui, &icons::WARN, 20.0, icon_tint);
+                            });
+                        ui.element()
+                            .width(grow!(0.0))
+                            .height(fit!())
+                            .layout(|l| l.direction(TopToBottom).gap(4))
+                            .children(|ui| {
+                                ui.text("Could not resume remapping", |t| {
+                                    t.font(&fonts::DISPLAY_BOLD).font_size(20).color(pal.text)
                                 });
+                                ui.text(
+                                    "Could not reach the background service. Try again, or use the steps below.",
+                                    |t| {
+                                        t.font(&fonts::SANS)
+                                            .font_size(14)
+                                            .line_height(20)
+                                            .color(pal.muted)
+                                    },
+                                );
+                            });
+                        if pid.is_some() {
+                            let hovered = ui.pointer_over("resume_remapping");
+                            ui.element()
+                                .id("resume_remapping")
+                                .width(fit!())
+                                .height(fixed!(36.0))
+                                .corner_radius(8.0)
+                                .background_color(if hovered {
+                                    Palette::mix(WHITE, 8.0, pal.accent)
+                                } else {
+                                    pal.accent
+                                })
+                                .accessibility(|a| a.button("Retry resume"))
+                                .layout(|l| l.align(CenterX, CenterY).padding((0, 16, 0, 16)))
+                                .children(|ui| {
+                                    retry = ui.just_pressed();
+                                    ui.text("Retry resume", |t| {
+                                        t.font(&fonts::SANS_BOLD)
+                                            .font_size(13)
+                                            .color(pal.accent_ink)
+                                    });
+                                });
+                        }
+                    });
+            } else {
+                heading(
+                    ui,
+                    &pal,
+                    "Resume from the tray",
+                    "Your saved button assignments will apply when remapping resumes.",
+                );
+            }
+            card(ui, &pal)
+                .layout(|l| {
+                    l.direction(TopToBottom)
+                        .gap(if short { 9 } else { 16 })
+                        .padding(if short {
+                            (10, 14, 10, 14)
+                        } else {
+                            (18, 20, 18, 20)
+                        })
+                })
+                .children(|ui| {
+                    if failed {
+                        eyebrow(ui, &pal, "Manual tray recovery");
+                    }
+                    // Step 1
+                    ui.element()
+                        .width(grow!())
+                        .height(fit!())
+                        .layout(|l| l.direction(LeftToRight).gap(12).align(Left, Top))
+                        .children(|ui| {
+                            ui.element()
+                                .width(fixed!(26.0))
+                                .height(fixed!(26.0))
+                                .corner_radius(13.0)
+                                .background_color(pal.s2)
+                                .layout(|l| l.align(CenterX, CenterY))
+                                .children(|ui| {
+                                    ui.text("1", |t| {
+                                        t.font(&fonts::SANS_BOLD)
+                                            .font_size(13)
+                                            .color(pal.accent)
+                                    });
+                                });
+                            ui.element()
+                                .width(grow!(0.0))
+                                .height(fit!())
+                                .layout(|l| {
+                                    l.direction(TopToBottom)
+                                        .gap(if short { 4 } else { 8 })
+                                        .padding((3, 0, 0, 0))
+                                })
+                                .children(|ui| {
+                                    ui.text(
+                                        "Right-click the paused Mushak icon by the Windows clock.",
+                                        |t| {
+                                            t.font(&fonts::SANS_MEDIUM)
+                                                .font_size(14)
+                                                .line_height(20)
+                                                .color(pal.text)
+                                        },
+                                    );
+                                    if short {
+                                        ui.element()
+                                            .width(fit!())
+                                            .height(fit!())
+                                            .layout(|l| {
+                                                l.direction(LeftToRight)
+                                                    .align(Left, CenterY)
+                                                    .gap(7)
+                                            })
+                                            .children(|ui| {
+                                                icon(ui, &icons::MODAK_PAUSED, 18.0, WHITE);
+                                                ui.text(
+                                                    "Look for this paused tray icon (check ^ hidden icons)",
+                                                    |t| {
+                                                        t.font(&fonts::SANS)
+                                                            .font_size(12)
+                                                            .color(pal.muted)
+                                                    },
+                                                );
+                                            });
+                                    } else {
+                                        // Quiet borderless callout reads as a visual legend rather than a button.
+                                        ui.element()
+                                            .width(fit!())
+                                            .height(fit!())
+                                            .corner_radius(7.0)
+                                            .background_color(Palette::mix(pal.s2, 48.0, pal.surface))
+                                            .layout(|l| {
+                                                l.direction(LeftToRight)
+                                                    .align(Left, CenterY)
+                                                    .gap(9)
+                                                    .padding((6, 12, 6, 10))
+                                            })
+                                            .children(|ui| {
+                                                icon(ui, &icons::MODAK_PAUSED, 22.0, WHITE);
+                                                ui.text(
+                                                    "Look for this outlined paused tray icon",
+                                                    |t| {
+                                                        t.font(&fonts::SANS_MEDIUM)
+                                                            .font_size(13)
+                                                            .color(pal.text)
+                                                    },
+                                                );
+                                            });
+                                    }
+                                });
+                        });
+                    // Step 2
+                    ui.element()
+                        .width(grow!())
+                        .height(fit!())
+                        .layout(|l| l.direction(LeftToRight).gap(12).align(Left, CenterY))
+                        .children(|ui| {
+                            ui.element()
+                                .width(fixed!(26.0))
+                                .height(fixed!(26.0))
+                                .corner_radius(13.0)
+                                .background_color(pal.s2)
+                                .layout(|l| l.align(CenterX, CenterY))
+                                .children(|ui| {
+                                    ui.text("2", |t| {
+                                        t.font(&fonts::SANS_BOLD)
+                                            .font_size(13)
+                                            .color(pal.accent)
+                                    });
+                                });
+                            ui.element()
+                                .width(grow!(0.0))
+                                .height(fit!())
+                                .layout(|l| l.direction(LeftToRight).align(Left, CenterY).wrap())
+                                .children(|ui| {
+                                    ui.text("Choose ", |t| {
+                                        t.font(&fonts::SANS_MEDIUM)
+                                            .font_size(14)
+                                            .color(pal.text)
+                                    });
+                                    ui.text("Resume remapping", |t| {
+                                        t.font(&fonts::SANS_BOLD)
+                                            .font_size(14)
+                                            .color(pal.text)
+                                    });
+                                    ui.text(" from the menu.", |t| {
+                                        t.font(&fonts::SANS_MEDIUM)
+                                            .font_size(14)
+                                            .color(pal.text)
+                                    });
+                                });
+                        });
+                    if !short {
+                        ui.element()
+                            .width(grow!())
+                            .height(fixed!(1.0))
+                            .background_color(pal.line)
+                            .empty();
+                        ui.element()
+                            .width(grow!())
+                            .height(fit!())
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(6).wrap())
+                            .children(|ui| {
+                                ui.text("Icon missing? Open the", |t| {
+                                    t.font(&fonts::SANS).font_size(13).color(pal.muted)
+                                });
+                                ui.element()
+                                    .width(fixed!(20.0))
+                                    .height(fixed!(20.0))
+                                    .corner_radius(4.0)
+                                    .background_color(pal.win)
+                                    .border(|b| b.all(1).color(pal.line_strong))
+                                    .layout(|l| l.align(CenterX, CenterY))
+                                    .children(|ui| {
+                                        icon(ui, &icons::CHEVRON_UP, 11.0, pal.text);
+                                    });
+                                ui.text(
+                                    "hidden icons tray menu, or relaunch Mushak from the Start menu.",
+                                    |t| t.font(&fonts::SANS).font_size(13).color(pal.muted),
+                                );
                             });
                     }
                 });
         });
+    if retry {
+        if let Some(pid) = pid {
+            trigger_resume(app, pid);
+        }
+    }
 }
 
-fn pause_command(ui: &mut Ui2, pal: &Palette, id: &'static str, label: &str) -> bool {
+fn pause_command(
+    ui: &mut Ui2,
+    pal: &Palette,
+    id: &'static str,
+    label: &str,
+    primary: bool,
+) -> bool {
     let hovered = ui.pointer_over(id);
     let mut clicked = false;
+    let light = pal.win.r > 128.0;
+    let bg = if primary {
+        if hovered {
+            Palette::mix(WHITE, 8.0, pal.accent)
+        } else {
+            pal.accent
+        }
+    } else if hovered {
+        pal.s2
+    } else if light {
+        pal.surface
+    } else {
+        Color::rgba(255.0, 255.0, 255.0, 22.0)
+    };
+    let border = if primary {
+        TRANSPARENT
+    } else if light {
+        pal.line_strong
+    } else {
+        Color::rgba(255.0, 255.0, 255.0, 56.0)
+    };
     ui.element()
         .id(id)
         .width(if matches!(id, "hide_resume_steps" | "show_resume_steps") {
@@ -131,15 +437,17 @@ fn pause_command(ui: &mut Ui2, pal: &Palette, id: &'static str, label: &str) -> 
         } else {
             fit!()
         })
-        .height(fixed!(26.0))
-        .corner_radius(6.0)
-        .background_color(if hovered { pal.s2 } else { pal.surface })
-        .border(|b| b.all(1).color(pal.line_strong))
+        .height(fixed!(22.0))
+        .corner_radius(5.0)
+        .background_color(bg)
+        .border(|b| b.all(1).color(border))
         .accessibility(|a| a.button(label))
-        .layout(|l| l.align(CenterX, CenterY).padding((0, 9, 0, 9)))
+        .layout(|l| l.align(CenterX, CenterY).padding((0, 10, 0, 10)))
         .children(|ui| {
             ui.text(label, |t| {
-                t.font(&fonts::SANS_BOLD).font_size(13).color(pal.text)
+                t.font(&fonts::SANS_BOLD)
+                    .font_size(12)
+                    .color(if primary { pal.accent_ink } else { pal.text })
             });
             clicked = ui.just_pressed();
         });
@@ -228,72 +536,108 @@ pub fn conflict_banner(ui: &mut Ui2, app: &mut App) {
     let bg = Palette::mix(tone, 14.0, pal.win);
     let border = Palette::mix(tone, 40.0, pal.win);
     let mut quit = false;
+    let mut resume_pid_click: Option<u32> = None;
     let mut ignore = false;
+    let show_inline_resume = app.device_view.paused
+        && !matches!(app.resume, super::ResumeState::Failed)
+        && app.device_view.resume_pid.is_some();
 
     ui.element()
         .width(grow!())
         .height(fit!())
         .background_color(bg)
-        .border(|b| b.top(1).color(border))
+        .border(|b| b.top(2).color(border))
         .layout(|l| {
             l.direction(LeftToRight)
                 .align(Left, CenterY)
-                .gap(13)
-                .padding((12, 16, 12, 16))
+                .gap(8)
+                .padding((13, 20, 13, 20))
         })
         .children(|ui| {
-            icon(ui, &icons::WARN, 20.0, tone);
+            let warn_icon_tint = if failure.is_some() && app.prefs.theme == super::Theme::Dark {
+                Palette::mix(WHITE, 30.0, pal.danger)
+            } else {
+                tone
+            };
+            icon(ui, &icons::WARN, 20.0, warn_icon_tint);
             ui.element()
-                .width(grow!())
+                .width(grow!(0.0))
                 .height(fit!())
-                .layout(|l| l.direction(TopToBottom).gap(5))
+                .layout(|l| l.direction(TopToBottom).gap(3))
                 .children(|ui| {
+                    let paused = app.device_view.paused;
                     let (title, sub) = match failure {
                         Some((name, why)) => (
                             format!("Could not quit {name}"),
-                            format!("{why}. {name} can still intercept button presses. Quit it from its tray menu."),
+                            if paused {
+                                format!("{why}. Quit {name} from its tray, then click Resume.")
+                            } else {
+                                format!("{why}. Quit {name} from its tray menu, then try again.")
+                            },
                         ),
                         None if app.conflict_names.iter().any(|name| crate::conflicts::is_options_agent(name)) => (
                             "Options+ controls the wheel".into(),
-                            "Quit Options+ to use Mushak scrolling and SmartShift.".into(),
+                            if paused {
+                                "Quit Options+ first, then click Resume. Hiding keeps remapping paused.".into()
+                            } else {
+                                "Quit Options+ to use Mushak scrolling and SmartShift.".into()
+                            },
                         ),
                         None => (
                             format!("{names} is running"),
-                            "The other app can intercept button presses. Quit it, then use Resume if Mushak is paused.".into(),
+                            if paused {
+                                format!("Quit {names} first, then click Resume. Hiding keeps remapping paused.")
+                            } else {
+                                "The other app can intercept button presses. Quit it so Mushak can handle your mouse.".into()
+                            },
                         ),
                     };
-                    ui.element()
-                        .width(grow!())
-                        .height(fit!())
-                        .layout(|l| l.direction(LeftToRight).gap(12).align(Left, CenterY).wrap())
-                        .children(|ui| {
-                            ui.text(&title, |t| {
-                                t.font(&fonts::SANS_BOLD).font_size(15).color(pal.text)
-                            });
-                        });
+                    ui.text(&title, |t| {
+                        t.font(&fonts::SANS_BOLD).font_size(14).color(pal.text)
+                    });
                     ui.text(&sub, |t| {
-                        t.font(&fonts::SANS).font_size(14).color(pal.muted)
+                        t.font(&fonts::SANS)
+                            .font_size(13)
+                            .line_height(19)
+                            .color(pal.muted)
                     });
                 });
 
             let hovered = ui.pointer_over("banner_quit");
+            let is_err = failure.is_some();
+            // On conflict warning, Quit is step 1 (primary). After a quit failure, keep BOTH
+            // Retry quit and Resume after quitting unmistakably interactive secondary buttons.
+            let quit_is_primary = !is_err;
             ui.element()
                 .id("banner_quit")
-                .height(fixed!(30.0))
+                .height(fixed!(32.0))
                 .corner_radius(8.0)
-                .background_color(if failure.is_some() {
-                    pal.surface
+                .background_color(if quit_is_primary {
+                    if hovered {
+                        Palette::mix(WHITE, 8.0, pal.accent)
+                    } else {
+                        pal.accent
+                    }
                 } else if hovered {
-                    Palette::mix(WHITE, 8.0, pal.warn)
+                    pal.s2
                 } else {
-                    pal.warn
+                    pal.surface
                 })
-                .layout(|l| l.align(CenterX, CenterY).padding((7, 13, 7, 13)))
+                .border(|b| {
+                    b.all(1).color(if quit_is_primary {
+                        TRANSPARENT
+                    } else if hovered {
+                        pal.accent
+                    } else {
+                        pal.line_strong
+                    })
+                })
+                .layout(|l| l.align(CenterX, CenterY).padding((0, 12, 0, 12)))
                 .children(|ui| {
                     if ui.just_pressed() {
                         quit = true;
                     }
-                    let command = if failure.is_some() {
+                    let command = if is_err {
                         "Retry quit".to_owned()
                     } else if app.conflict_names.len() > 1 {
                         "Quit drivers".to_owned()
@@ -303,35 +647,84 @@ pub fn conflict_banner(ui: &mut Ui2, app: &mut App) {
                         format!("Quit {names}")
                     };
                     ui.text(&command, |t| {
-                        t.font(&fonts::SANS_SEMIBOLD)
-                            .font_size(14)
-                            .color(if failure.is_some() { pal.text } else { pal.warn_ink })
+                        t.font(if quit_is_primary {
+                            &fonts::SANS_BOLD
+                        } else {
+                            &fonts::SANS_SEMIBOLD
+                        })
+                        .font_size(13)
+                        .color(if quit_is_primary {
+                            pal.accent_ink
+                        } else {
+                            pal.text
+                        })
                     });
                 });
 
+            if show_inline_resume {
+                if let Some(pid) = app.device_view.resume_pid {
+                    let res_hov = ui.pointer_over("resume_remapping");
+                    let resume_label = "Resume";
+                    // Keep Resume secondary while a conflicting app is still running.
+                    ui.element()
+                        .id("resume_remapping")
+                        .height(fixed!(32.0))
+                        .corner_radius(8.0)
+                        .background_color(if res_hov { pal.s2 } else { pal.surface })
+                        .border(|b| {
+                            b.all(1)
+                                .color(if res_hov { pal.accent } else { pal.line_strong })
+                        })
+                        .accessibility(|a| a.button("Resume remapping"))
+                        .layout(|l| l.align(CenterX, CenterY).padding((0, 13, 0, 13)))
+                        .children(|ui| {
+                            if ui.just_pressed() {
+                                resume_pid_click = Some(pid);
+                            }
+                            ui.text(resume_label, |t| {
+                                t.font(&fonts::SANS_SEMIBOLD)
+                                    .font_size(13)
+                                    .color(pal.text)
+                            });
+                        });
+                }
+            }
+
+            // Tertiary ghost action with comfortable contrast over amber/crimson banner tints.
             let ig_hover = ui.pointer_over("banner_ignore");
+            let ig_idle = if app.prefs.theme == super::Theme::Dark {
+                Palette::mix(pal.text, 78.0, pal.muted)
+            } else {
+                pal.muted
+            };
             ui.element()
                 .id("banner_ignore")
                 .corner_radius(8.0)
-                .border(|b| b.all(1).color(pal.line_strong))
-                .height(fixed!(30.0))
-                .layout(|l| l.align(CenterX, CenterY).padding((7, 12, 7, 12)))
+                .background_color(if ig_hover { pal.surface } else { TRANSPARENT })
+                .border(|b| {
+                    b.all(1)
+                        .color(if ig_hover { pal.line_strong } else { TRANSPARENT })
+                })
+                .height(fixed!(32.0))
+                .accessibility(|a| a.button("Hide warning"))
+                .layout(|l| l.align(CenterX, CenterY).padding((0, 8, 0, 8)))
                 .children(|ui| {
                     if ui.just_pressed() {
                         ignore = true;
                     }
-                    ui.text("Dismiss", |t| {
-                        t.font(&fonts::SANS).font_size(14).color(if ig_hover {
-                            pal.text
-                        } else {
-                            pal.muted
-                        })
+                    ui.text("Hide warning", |t| {
+                        t.font(&fonts::SANS_MEDIUM)
+                            .font_size(13)
+                            .color(if ig_hover { pal.text } else { ig_idle })
                     });
                 });
         });
 
     if quit {
         app.quit_options_plus();
+    }
+    if let Some(pid) = resume_pid_click {
+        trigger_resume(app, pid);
     }
     if ignore {
         app.conflict_dismissed = true;
@@ -360,39 +753,41 @@ pub fn nav_item(ui: &mut Ui2, pal: &Palette, section: Section, active: bool, sho
         .id(section.id())
         .width(grow!())
         .height(fixed!(if short { 30.0 } else { 38.0 }))
-        .corner_radius(10.0)
+        .corner_radius(9.0)
         .background_color(bg)
-        .border(|b| {
-            b.left(3)
-                .color(if active { pal.accent } else { TRANSPARENT })
-        })
         .layout(|l| {
             l.direction(LeftToRight)
                 .align(Left, CenterY)
-                .gap(if screen_width() < 840.0 { 7 } else { 11 })
+                .gap(if screen_width() < 840.0 { 7 } else { 10 })
                 .padding((
                     padding_y,
                     if screen_width() < 840.0 { 6 } else { 12 },
                     padding_y,
-                    if screen_width() < 840.0 { 8 } else { 12 },
+                    5,
                 ))
         })
         .children(|ui| {
             if ui.just_pressed() {
                 clicked = true;
             }
+            // Inset vertical pill avoids Ply's rounded-corner crescent border artifact.
+            ui.element()
+                .width(fixed!(3.0))
+                .height(fixed!(if short { 14.0 } else { 18.0 }))
+                .corner_radius(1.5)
+                .background_color(if active { pal.accent } else { TRANSPARENT })
+                .empty();
             icon(
                 ui,
                 section.icon(),
-                19.0,
+                18.0,
                 if active { pal.accent } else { fg },
             );
-            let nav_label = if screen_width() < 840.0 && section == Section::Buttons {
-                "Controls"
-            } else {
-                section.label()
-            };
-            ui.text(nav_label, |t| t.font(font).font_size(15).color(fg));
+            ui.text(section.label(), |t| {
+                t.font(font)
+                    .font_size(if screen_width() < 840.0 { 14 } else { 15 })
+                    .color(fg)
+            });
         });
     clicked
 }
@@ -446,13 +841,18 @@ pub fn status_card(ui: &mut Ui2, app: &mut App, short: bool) {
                 .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(8))
                 .children(|ui| {
                     ui.element()
-                        .width(fixed!(7.0))
-                        .height(fixed!(7.0))
-                        .corner_radius(3.5)
-                        .background_color(dot)
+                        .width(fixed!(8.0))
+                        .height(fixed!(8.0))
+                        .corner_radius(4.0)
+                        .background_color(if awake { dot } else { TRANSPARENT })
+                        .border(|b| {
+                            b.all(if awake { 0 } else { 1 }).color(pal.muted)
+                        })
                         .empty();
                     ui.text(label, |t| {
-                        t.font(&fonts::SANS_SEMIBOLD).font_size(12).color(pal.text)
+                        t.font(&fonts::SANS_SEMIBOLD)
+                            .font_size(12)
+                            .color(if awake { pal.text } else { pal.muted })
                     });
                 });
             if !awake || !d.capabilities.battery {
@@ -471,17 +871,32 @@ pub fn status_card(ui: &mut Ui2, app: &mut App, short: bool) {
                     if let Some(percent) = pct {
                         let fill = f32::from(percent) / 100.0;
                         ui.element()
-                            .width(fixed!(34.0))
-                            .height(fixed!(17.0))
-                            .corner_radius(4.0)
-                            .border(|b| b.all(2).color(pal.muted))
-                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).padding(2))
+                            .width(fit!())
+                            .height(fit!())
+                            .layout(|l| l.direction(LeftToRight).align(Left, CenterY).gap(1))
                             .children(|ui| {
                                 ui.element()
-                                    .width(Sizing::Percent(fill.max(0.02)))
-                                    .height(grow!())
-                                    .corner_radius(2.0)
-                                    .background_color(batt_color)
+                                    .width(fixed!(32.0))
+                                    .height(fixed!(16.0))
+                                    .corner_radius(4.0)
+                                    .border(|b| b.all(1).color(pal.muted))
+                                    .layout(|l| {
+                                        l.direction(LeftToRight).align(Left, CenterY).padding(2)
+                                    })
+                                    .children(|ui| {
+                                        ui.element()
+                                            .width(Sizing::Percent(fill.max(0.02)))
+                                            .height(grow!())
+                                            .corner_radius(2.0)
+                                            .background_color(batt_color)
+                                            .empty();
+                                    });
+                                // Terminal nub distinguishes the battery from a checkbox or toggle.
+                                ui.element()
+                                    .width(fixed!(2.0))
+                                    .height(fixed!(6.0))
+                                    .corner_radius(1.0)
+                                    .background_color(pal.muted)
                                     .empty();
                             });
                     }
@@ -532,10 +947,38 @@ pub fn card<'a>(ui: &'a mut Ui2, pal: &Palette) -> ElementBuilder<'a, ()> {
 
 /// A toggle switch. Returns true when clicked.
 pub fn toggle(ui: &mut Ui2, pal: &Palette, id: &'static str, on: bool) -> bool {
+    toggle_enabled(ui, pal, id, on, true)
+}
+
+/// A toggle switch that can also render in an inactive, non-interactive state.
+pub fn toggle_enabled(
+    ui: &mut Ui2,
+    pal: &Palette,
+    id: &'static str,
+    on: bool,
+    enabled: bool,
+) -> bool {
     let mut clicked = false;
-    // The knob slides by (track - knob - 2*inset) = 46 - 21 - 4.
-    let track_bg = if on { pal.accent } else { pal.track };
-    let knob_bg = if on { pal.accent_ink } else { pal.surface };
+    let track_bg = if !enabled {
+        Palette::mix(pal.track, 40.0, pal.surface)
+    } else if on {
+        pal.accent
+    } else {
+        pal.track
+    };
+    let knob_bg = if !enabled {
+        Palette::mix(pal.muted, 45.0, pal.surface)
+    } else if on {
+        if pal.win.r > 128.0 {
+            WHITE
+        } else {
+            pal.win
+        }
+    } else if pal.win.r > 128.0 {
+        WHITE
+    } else {
+        Color::rgb(174.0, 182.0, 192.0)
+    };
     ui.element()
         .id(id)
         .width(fixed!(46.0))
@@ -543,16 +986,21 @@ pub fn toggle(ui: &mut Ui2, pal: &Palette, id: &'static str, on: bool) -> bool {
         .corner_radius(99.0)
         .background_color(track_bg)
         .border(|b| {
-            b.all(1)
-                .color(if on { TRANSPARENT } else { pal.line_strong })
+            b.all(1).color(if !enabled {
+                pal.line
+            } else if on {
+                TRANSPARENT
+            } else {
+                pal.line_strong
+            })
         })
         .layout(|l| {
             l.direction(LeftToRight)
-                .align(if on { Right } else { Left }, CenterY)
+                .align(if on && enabled { Right } else { Left }, CenterY)
                 .padding(2)
         })
         .children(|ui| {
-            if ui.just_pressed() {
+            if enabled && ui.just_pressed() {
                 clicked = true;
             }
             ui.element()
@@ -590,8 +1038,30 @@ pub fn slider_enabled(
     step: i64,
     enabled: bool,
 ) -> Option<i64> {
+    slider_with_tick(ui, pal, id, value, range, step, enabled, None)
+}
+
+pub fn slider_with_tick(
+    ui: &mut Ui2,
+    pal: &Palette,
+    id: &'static str,
+    value: i64,
+    range: std::ops::RangeInclusive<i64>,
+    step: i64,
+    enabled: bool,
+    default_tick: Option<f32>,
+) -> Option<i64> {
     let (min, max) = range.into_inner();
-    let ink = if enabled { pal.accent } else { pal.line_strong };
+    let track_fill = if enabled {
+        pal.accent
+    } else {
+        Palette::mix(pal.muted, 40.0, pal.surface)
+    };
+    let knob_fill = if enabled {
+        pal.accent
+    } else {
+        Palette::mix(pal.muted, 65.0, pal.surface)
+    };
     let mut out = None;
     let frac = ((value - min) as f32 / (max - min).max(1) as f32).clamp(0.0, 1.0);
     let active = enabled && ui.is_pressed(id);
@@ -611,10 +1081,15 @@ pub fn slider_enabled(
         }
     }
 
+    let tick_x = default_tick.and_then(|t| {
+        ui.bounding_box(id)
+            .map(|bb| ((bb.width * t.clamp(0.0, 1.0) - 7.0).max(6.0) - 1.0).round())
+    });
+
     ui.element()
         .id(id)
         .width(grow!())
-        .height(fixed!(20.0))
+        .height(fixed!(22.0))
         .layout(|l| l.direction(LeftToRight).align(Left, CenterY))
         .children(|ui| {
             // Track.
@@ -622,23 +1097,56 @@ pub fn slider_enabled(
                 .width(grow!())
                 .height(fixed!(4.0))
                 .corner_radius(2.0)
-                .background_color(pal.track)
+                .background_color(if enabled {
+                    pal.track
+                } else {
+                    Palette::mix(pal.track, 55.0, pal.surface)
+                })
                 .layout(|l| l.direction(LeftToRight).align(Left, CenterY))
                 .children(|ui| {
+                    if let Some(tx) = tick_x {
+                        // Crisp top/bottom reference ticks above picker_panel (z_index 101)
+                        // so the 1.00x default mark stays visible even beneath the 14px knob.
+                        for y_off in [0.0_f32, 18.0_f32] {
+                            ui.element()
+                                .width(fixed!(2.0))
+                                .height(fixed!(4.0))
+                                .corner_radius(1.0)
+                                .floating(|f| {
+                                    f.attach_id(id)
+                                        .offset((tx, y_off))
+                                        .z_index(102)
+                                        .passthrough()
+                                })
+                                .background_color(if enabled {
+                                    pal.muted
+                                } else {
+                                    pal.line
+                                })
+                                .empty();
+                        }
+                    }
                     // Filled portion.
                     ui.element()
                         .width(Sizing::Percent(frac.max(0.001)))
                         .height(fixed!(4.0))
                         .corner_radius(2.0)
-                        .background_color(ink)
+                        .background_color(track_fill)
                         .layout(|l| l.direction(LeftToRight).align(Right, CenterY))
                         .children(|ui| {
-                            // Knob rides the end of the fill.
+                            // Knob rides the end of the fill; keep a circular thumb when disabled.
                             ui.element()
-                                .width(fixed!(if enabled { 14.0 } else { 3.0 }))
-                                .height(fixed!(if enabled { 14.0 } else { 8.0 }))
-                                .corner_radius(if enabled { 7.0 } else { 1.0 })
-                                .background_color(ink)
+                                .width(fixed!(14.0))
+                                .height(fixed!(14.0))
+                                .corner_radius(7.0)
+                                .background_color(knob_fill)
+                                .border(|b| {
+                                    b.all(1).color(if enabled {
+                                        TRANSPARENT
+                                    } else {
+                                        pal.line_strong
+                                    })
+                                })
                                 .empty();
                         });
                 });
@@ -663,80 +1171,88 @@ pub fn keycap(ui: &mut Ui2, pal: &Palette, label: &str) {
         });
 }
 
-/// The clickable chip showing what an action is bound to. Returns true when
-/// clicked (which opens the action picker).
-pub fn action_chip(ui: &mut Ui2, pal: &Palette, id: Id, disp: &super::actions::Display) -> bool {
-    let mut clicked = false;
-    let hovered = ui.pointer_over(id.clone());
-    ui.element()
-        .id(id)
-        .height(fixed!(36.0))
-        .corner_radius(9.0)
-        .background_color(pal.s2)
-        .border(|b| {
-            b.all(1)
-                .color(if hovered { pal.accent } else { pal.line_strong })
-        })
-        .layout(|l| {
-            l.direction(LeftToRight)
-                .align(Left, CenterY)
-                .gap(6)
-                .padding((7, 11, 7, 11))
-        })
-        .children(|ui| {
-            if ui.just_pressed() {
-                clicked = true;
-            }
-            for cap in &disp.keys {
-                keycap(ui, pal, cap);
-            }
-            if !disp.label.is_empty() {
-                let (font, color) = match disp.kind {
-                    super::actions::Kind::PassThrough => (&fonts::SANS_SEMIBOLD, pal.text),
-                    super::actions::Kind::Disabled => (&fonts::SANS_SEMIBOLD, pal.muted),
-                    _ => (&fonts::SANS_SEMIBOLD, pal.text),
-                };
-                ui.text(&disp.label, |t| t.font(font).font_size(13).color(color));
-            }
-            icon(ui, &icons::CAT_EDIT, 16.0, pal.accent);
-        });
-    clicked
-}
-
-/// The "Mouse is asleep" card that replaces Scroll / Gestures / Device bodies
-/// when the mouse cannot be reached.
-pub fn asleep_card(ui: &mut Ui2, pal: &Palette, device: &crate::hidpp::device::DeviceStatus) {
+/// The "Mouse is disconnected / No device" card on the Device tab.
+pub fn asleep_card(
+    ui: &mut Ui2,
+    pal: &Palette,
+    device: &crate::hidpp::device::DeviceStatus,
+    open_controls: &mut bool,
+) {
+    let heading_text = if let Some(name) = device.name.as_deref() {
+        let short = name
+            .strip_prefix("Wireless Mouse ")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        format!("{short} is disconnected")
+    } else {
+        "No supported Logitech mouse detected".to_owned()
+    };
+    let instruction = if device.name.is_some() {
+        "Wake or reconnect your mouse over Bluetooth or its receiver — Mushak reconnects automatically. Saved mappings stay editable."
+    } else {
+        "Turn on a supported Logitech HID++ mouse (such as MX Master) or plug in its receiver — Mushak connects automatically. Standard mappings stay editable offline."
+    };
+    let hovered = ui.pointer_over("offline_mappings");
     card(ui, pal)
         .layout(|l| {
             l.direction(LeftToRight)
                 .align(Left, CenterY)
                 .gap(18)
-                .padding(24)
+                .padding((20, 22, 20, 22))
         })
         .children(|ui| {
             ui.element()
-                .width(fixed!(52.0))
-                .height(fixed!(52.0))
+                .width(fixed!(50.0))
+                .height(fixed!(50.0))
                 .corner_radius(12.0)
                 .background_color(pal.s2)
                 .layout(|l| l.align(CenterX, CenterY))
                 .children(|ui| icon(ui, &icons::ASLEEP, 26.0, pal.muted));
             ui.element()
-                .width(grow!())
+                .width(grow!(0.0))
                 .height(fit!())
-                .layout(|l| l.direction(TopToBottom).gap(7))
+                .layout(|l| l.direction(TopToBottom).gap(5))
                 .children(|ui| {
-                    ui.text(device.availability_label(), |t| {
+                    ui.text(&heading_text, |t| {
                         t.font(&fonts::DISPLAY_BOLD).font_size(20).color(pal.text)
                     });
-                    let instruction = if device.name.is_some() {
-                        "Wake or reconnect your mouse. Saved button mappings are still editable."
-                    } else {
-                        "Edit standard button mappings offline, or connect a mouse to see its controls."
-                    };
                     ui.text(instruction, |t| {
-                        t.font(&fonts::SANS).font_size(14).color(pal.muted)
+                        t.font(&fonts::SANS)
+                            .font_size(14)
+                            .line_height(20)
+                            .color(pal.muted)
                     });
+                });
+            ui.element()
+                .id("offline_mappings")
+                .width(fit!())
+                .height(fixed!(36.0))
+                .corner_radius(8.0)
+                .background_color(if hovered { pal.s2 } else { pal.win })
+                .border(|b| {
+                    b.all(1)
+                        .color(if hovered { pal.accent } else { pal.line_strong })
+                })
+                .accessibility(|a| a.button("Edit controls"))
+                .layout(|l| {
+                    l.direction(LeftToRight)
+                        .align(Left, CenterY)
+                        .gap(8)
+                        .padding((0, 14, 0, 14))
+                })
+                .children(|ui| {
+                    icon(
+                        ui,
+                        &icons::NAV_BUTTONS,
+                        15.0,
+                        if hovered { pal.accent } else { pal.muted },
+                    );
+                    ui.text("Edit controls", |t| {
+                        t.font(&fonts::SANS_SEMIBOLD).font_size(13).color(pal.text)
+                    });
+                    if ui.just_pressed() {
+                        *open_controls = true;
+                    }
                 });
         });
 }
