@@ -9,6 +9,9 @@ It discovers the connected mouse and shows the settings that mouse can use.
   and DPI, plus battery status, firmware details and thumb-button gestures.
 - Per-application profiles, system tray, start-with-Windows.
 
+See the [Logi Options+ feature checklist](docs/logi-options-plus-parity.md)
+for what Mushak supports, current limits and work still to do.
+
 ## Requirements
 
 - Windows 10/11 (x64).
